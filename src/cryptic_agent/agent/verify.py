@@ -8,11 +8,15 @@ The model's own confidence is never enough. An answer is CONFIRMED only when:
   - every clue word has exactly one role (definition, indicator, fodder or link),
   - if the wordplay could also have made a different real word (SORE, ORES and
     ROES are all anagrams of "rose"), the lexicon links the definition to this one,
+  - if any step is a charade: every step is one, each part and the definition have
+    strict evidence (charade.py), the parts run in clue order with only link words
+    around them, and the clue explains no other answer as a charade, even on loose
+    evidence (rivals by another mechanism are not looked for),
   - and the model itself is not unsure.
 Otherwise it is PENCILLED (fits, but not proven) or UNSURE (doesn't even fit).
 
-A check's `passed` is True, False, or None for "code can't tell" (e.g. a charade
-built from synonyms). None never confirms. It doesn't block either, except where the
+A check's `passed` is True, False, or None for "code can't tell" (e.g. a
+homophone). None never confirms. It doesn't block either, except where the
 rules above need a yes: the pieces must build the answer, and a tie must be broken.
 """
 
@@ -22,11 +26,22 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from cryptic_agent.agent.charade import (
+    accepted_answers,
+    explain_part,
+    find_charades,
+    in_clue_order,
+)
 from cryptic_agent.agent.worksheet import Worksheet, WorksheetStep
 from cryptic_agent.lexicon.store import Lexicon
 from cryptic_agent.models import normalize_answer, normalize_phrase
 from cryptic_agent.tools.dictionary import Dictionary
-from cryptic_agent.tools.wordplay import LetterSelection, check_answer, select_letters
+from cryptic_agent.tools.wordplay import (
+    LetterSelection,
+    check_answer,
+    matches_pattern,
+    select_letters,
+)
 
 Status = Literal["confirmed", "pencilled", "unsure"]
 
@@ -50,15 +65,6 @@ class Verdict(BaseModel):
         return [c for c in self.checks if c.passed is False]
 
 
-def matches_pattern(answer: str, pattern: str) -> bool:
-    """'M?R?N?U?S' (or with _ or .) against an answer; pattern letters must match."""
-    letters = normalize_answer(answer)
-    slots = [c for c in pattern.upper() if c.isalpha() or c in "?_."]
-    return len(slots) == len(letters) and all(
-        s in "?_." or s == a for s, a in zip(slots, letters, strict=True)
-    )
-
-
 def _in_clue(clue: str, phrase: str) -> bool:
     """Whole clue words. 'of ... for' (a split indicator) means each piece is in the clue."""
     pieces = [p for p in phrase.replace("\u2026", "...").split("...") if p.strip()]
@@ -67,8 +73,14 @@ def _in_clue(clue: str, phrase: str) -> bool:
     )
 
 
-def _check_step(step: WorksheetStep, clue: str) -> Check:
-    """Verify one wordplay step mechanically, where its mechanism allows that."""
+def _check_step(
+    step: WorksheetStep,
+    clue: str,
+    answer: str,
+    lexicon: Lexicon | None,
+    exclude_urls: Collection[str],
+) -> Check:
+    """Verify one wordplay step with code, where its mechanism allows that."""
     name = f"wordplay: {step.mechanism} of {step.fodder!r}"
     literal = step.mechanism in ("anagram", "hidden_word", "acrostic", "alternation")
     if literal and not _in_clue(clue, step.fodder):
@@ -92,7 +104,57 @@ def _check_step(step: WorksheetStep, clue: str) -> Check:
         return Check(name=name, passed=ok, detail="letters match" if ok else "letters differ")
     if step.mechanism == "reversal" and fodder[::-1] == produces:
         return Check(name=name, passed=True, detail="fodder reversed")
+    if step.mechanism == "charade" and lexicon is not None:
+        parts = explain_part(step.fodder, produces, answer, lexicon, exclude_urls)
+        if parts:
+            detail = " + ".join(f"{p.letters} ({p.text})" for p in parts)
+            return Check(name=name, passed=True, detail=detail)
+        return Check(name=name, passed=None, detail="no past clue or abbreviation for this")
     return Check(name=name, passed=None, detail="can't be checked by code yet")
+
+
+def _charade_problems(
+    worksheet: Worksheet,
+    step_checks: list[Check],
+    clue: str,
+    enumeration: str,
+    dictionary: Dictionary,
+    lexicon: Lexicon | None,
+    pattern: str | None,
+    exclude_urls: Collection[str],
+) -> list[str]:
+    """Why a parse with a charade step can't be trusted. Synonyms are weaker evidence
+    than letters, so nothing may be left open."""
+    if lexicon is None:
+        return ["no lexicon to check the parts"]
+    problems: list[str] = []
+    if any(s.mechanism != "charade" for s in worksheet.wordplay) or not all(
+        c.passed for c in step_checks
+    ):
+        problems.append("not every step is a supported charade")
+
+    words = normalize_phrase(clue).split()
+    size = (
+        len(normalize_phrase(worksheet.definitions[0].text).split()) if worksheet.definitions else 0
+    )
+    at_start = bool(size) and worksheet.definitions[0].position == "start"
+    rest = words[size:] if at_start else words[: len(words) - size]
+    fodders = [normalize_phrase(s.fodder).split() for s in worksheet.wordplay]
+    if len(worksheet.definitions) != 1 or not in_clue_order(rest, fodders):
+        problems.append("not one definition, then parts in clue order and link words")
+
+    found = find_charades(
+        clue,
+        enumeration,
+        dictionary,
+        lexicon,
+        strict=False,
+        pattern=pattern,
+        exclude_urls=exclude_urls,
+    )
+    if rivals := sorted({c.answer for c in found} - {normalize_answer(worksheet.answer)}):
+        problems.append(f"the clue also explains {', '.join(rivals[:5])}")
+    return problems
 
 
 def _other_words(step: WorksheetStep, answer: str, dictionary: Dictionary) -> list[str]:
@@ -190,7 +252,7 @@ def verify(
         for s in worksheet.wordplay
         if s.mechanism not in ("double_definition", "cryptic_definition")
     ]
-    step_checks = [_check_step(s, clue) for s in steps]
+    step_checks = [_check_step(s, clue, answer, lexicon, exclude_urls) for s in steps]
     checks.extend(step_checks)
     if len(steps) == 1 and step_checks[0].passed is not False:
         built = normalize_answer(steps[0].produces)
@@ -239,18 +301,42 @@ def verify(
     # alone don't pick this answer: the definition has to.
     verified = [s for s, c in zip(steps, step_checks, strict=True) if c.passed]
     others = sorted({w for s in verified for w in _other_words(s, answer, dictionary)})
-    if others:
+    charade = any(s.mechanism == "charade" for s in steps)
+    if charade:
+        problems = _charade_problems(
+            worksheet,
+            step_checks,
+            clue,
+            enumeration,
+            dictionary,
+            lexicon,
+            pattern,
+            exclude_urls,
+        )
+        checks.append(
+            Check(
+                name="charade is certain",
+                passed=None if problems else True,
+                detail="; ".join(problems) or "every part supported, no rival charade",
+            )
+        )
+    if others or charade:
         supported = lexicon is not None and any(
-            _definition_supports(lexicon, d.text, answer, exclude_urls)
+            answer in accepted_answers(d.text, lexicon, exclude_urls)
+            if charade
+            else _definition_supports(lexicon, d.text, answer, exclude_urls)
             for d in worksheet.definitions
         )
         checks.append(
             Check(
                 name="definition means the answer",
                 passed=True if supported else None,
-                detail="found in past clues or the thesaurus"
+                detail=(
+                    "found in past clues" if charade else "found in past clues or the thesaurus"
+                )
                 if supported
-                else f"not found; the wordplay also gives {', '.join(others[:5])}",
+                else "not found"
+                + (f"; the wordplay also gives {', '.join(others[:5])}" if others else ""),
             )
         )
 
@@ -264,12 +350,10 @@ def _status(worksheet: Worksheet, checks: list[Check], step_checks: list[Check])
         return "unsure"
     if any(c.passed is False for c in checks) or worksheet.confidence != "confirmed":
         return "pencilled"
-    builds = by_name.get("wordplay builds the answer")
-    if builds is not None and not builds.passed:
-        return "pencilled"  # each step may be sound, but together they don't make the answer
-    meaning = by_name.get("definition means the answer")
-    if meaning is not None and not meaning.passed:
-        return "pencilled"  # ambiguous wordplay and nothing ties the definition to it
+    # Present only when they matter, and then "can't tell" is not enough.
+    for name in ("wordplay builds the answer", "charade is certain", "definition means the answer"):
+        if name in by_name and not by_name[name].passed:
+            return "pencilled"
     # Double and cryptic definitions have no mechanics to check: pencilled until
     # code can also check that each definition really means the answer.
     if by_name["real word"].passed and any(c.passed for c in step_checks):

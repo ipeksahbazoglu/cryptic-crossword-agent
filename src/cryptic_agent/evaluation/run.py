@@ -7,8 +7,9 @@
     report  accuracy overall and by clue type, and the number that matters most:
             how many CONFIRMED answers were wrong
 
-Fairness: each clue's own puzzle is hidden from every lexicon lookup
-(`exclude_urls`), so the solver can never look up the clue it is being tested on.
+Fairness: each clue's own puzzle, and any other puzzle that printed the same clue,
+is hidden from every lexicon lookup (`exclude_urls`), so the solver can never look up
+the clue it is being tested on.
 """
 
 import logging
@@ -27,7 +28,7 @@ from cryptic_agent.agent.tools import Toolbox
 from cryptic_agent.extraction.table_parser import ParsedClue, parse_clues
 from cryptic_agent.jsonl import append_jsonl, read_jsonl
 from cryptic_agent.llm.client import RateLimitedError
-from cryptic_agent.models import RawPost
+from cryptic_agent.models import RawPost, normalize_phrase
 
 logger = logging.getLogger(__name__)
 
@@ -144,9 +145,11 @@ def run_evaluation(
     todo = [c for c in clues if clue_key(c) not in done]
     logger.info("%d clues: %d already done, %d to solve", len(clues), len(done), len(todo))
 
+    reprints = base_toolbox.lexicon.clue_urls([c.clue_text for c in todo]) if todo else {}
     for i, clue in enumerate(todo, start=1):
+        hidden = {clue.source_url} | reprints[normalize_phrase(clue.clue_text)]
         toolbox = Toolbox(
-            base_toolbox.dictionary, base_toolbox.lexicon, exclude_urls=[clue.source_url]
+            base_toolbox.dictionary, base_toolbox.lexicon, exclude_urls=sorted(hidden)
         )
         pattern = reveal_letters(clue.answer, reveal_every) if reveal_every else None
         started = time.monotonic()

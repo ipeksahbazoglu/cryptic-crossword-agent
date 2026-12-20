@@ -63,6 +63,9 @@ class TwoMeanings:
     def synonyms(self, phrase: str, **_: object) -> list[str]:
         return []
 
+    def abbreviations(self, phrase: str, **_: object) -> list[Evidence]:
+        return []
+
 
 def candidate(answer: str) -> Candidate:
     return Candidate(

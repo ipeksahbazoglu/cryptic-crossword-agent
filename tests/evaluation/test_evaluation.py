@@ -105,6 +105,24 @@ def test_run_records_rows_and_hides_each_clues_own_puzzle(lexicon: Lexicon, tmp_
     assert [c["excluded"] for c in FakeSolver.calls] == [["https://p/1"], ["https://p/2"]]
 
 
+def test_run_hides_a_reprint_of_the_clue_under_another_url(
+    lexicon: Lexicon, tmp_path: Path
+) -> None:
+    FakeSolver.calls = []
+    reprint = clue(1, "anagram").model_copy(update={"clue_text": "Love god’s sparkling rose!"})
+
+    run_evaluation(
+        [reprint],
+        lambda tb: FakeSolver(ScriptedLLM([]), tb),
+        make_toolbox(lexicon),
+        tmp_path / "r.jsonl",
+    )
+
+    # The lexicon has "Love god's sparkling rose (4)" from this other puzzle.
+    original = "https://fifteensquared.net/guardian-1/"
+    assert FakeSolver.calls[0]["excluded"] == [original, "https://p/1"]
+
+
 def test_run_resumes_without_redoing_clues(lexicon: Lexicon, tmp_path: Path) -> None:
     FakeSolver.calls = []
     out = tmp_path / "r.jsonl"

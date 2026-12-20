@@ -19,11 +19,10 @@ model a head start, it never confirms anything by itself.
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 
-from cryptic_agent.agent.verify import matches_pattern
 from cryptic_agent.lexicon.store import Lexicon
 from cryptic_agent.models import enumeration_lengths, normalize_answer
 from cryptic_agent.tools.dictionary import Dictionary
-from cryptic_agent.tools.wordplay import LetterSelection, select_letters
+from cryptic_agent.tools.wordplay import LetterSelection, matches_pattern, select_letters
 
 MAX_DEFINITION_WORDS = 4
 MAX_INDICATOR_WORDS = 3
@@ -110,7 +109,7 @@ def _phrase(words: list[str], span: Span) -> str:
     return " ".join(words[span.start : span.end])
 
 
-def _fits(dictionary: Dictionary, answer: str, enumeration: str, pattern: str | None) -> bool:
+def fits(dictionary: Dictionary, answer: str, enumeration: str, pattern: str | None) -> bool:
     """A generated candidate must be a whole dictionary entry of the right length.
 
     Stricter than check_answer on purpose: splitting arbitrary letters by the
@@ -122,15 +121,16 @@ def _fits(dictionary: Dictionary, answer: str, enumeration: str, pattern: str | 
     return len(answer) == sum(enumeration_lengths(enumeration)) and answer in dictionary
 
 
-def _definition_hits(
+def definition_hits(
     words: list[str],
     length: int,
     lexicon: Lexicon,
     exclude_urls: Collection[str],
+    max_words: int = MAX_DEFINITION_WORDS,
 ) -> Iterator[DefinitionHit]:
     n = len(words)
-    spans = {Span(0, k) for k in range(1, min(MAX_DEFINITION_WORDS, n - 1) + 1)}
-    spans |= {Span(n - k, n) for k in range(1, min(MAX_DEFINITION_WORDS, n - 1) + 1)}
+    spans = {Span(0, k) for k in range(1, min(max_words, n - 1) + 1)}
+    spans |= {Span(n - k, n) for k in range(1, min(max_words, n - 1) + 1)}
     for span in sorted(spans, key=lambda s: (s.start, s.end)):
         raw = _phrase(words, span).strip(",.;:!?'\"")
         # A trailing 's often means "is"/"has" ("Love god's sparkling rose" =
@@ -174,7 +174,7 @@ def _wordplay_hits(
     n = len(words)
 
     def hit(answer: str, mechanism: str, span: Span) -> WordplayHit | None:
-        if not _fits(dictionary, answer, enumeration, pattern):
+        if not fits(dictionary, answer, enumeration, pattern):
             return None
         found = _indicator_near(words, span, mechanism, lexicon, exclude_urls)
         indicator, indicator_span = found if found else (None, None)
@@ -238,7 +238,7 @@ def fast_pass(
     length = sum(enumeration_lengths(enumeration))
     candidates: dict[str, Candidate] = {}
 
-    for d in _definition_hits(words, length, lexicon, exclude_urls):
+    for d in definition_hits(words, length, lexicon, exclude_urls):
         answer = normalize_answer(d.answer)
         if pattern and not matches_pattern(answer, pattern):
             continue
