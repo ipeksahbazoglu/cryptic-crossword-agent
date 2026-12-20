@@ -4,6 +4,7 @@ The model's own confidence is never enough. An answer is CONFIRMED only when:
   - it fits the enumeration (and crossing-letter pattern) and is a real word,
   - every definition sits where the worksheet says (start, end or whole clue),
   - at least one wordplay step is verified mechanically and none fails,
+  - the pieces the steps produce join up into the answer,
   - every clue word has exactly one role (definition, indicator, fodder or link),
   - if the wordplay could also have made a different real word (SORE, ORES and
     ROES are all anagrams of "rose"), the lexicon links the definition to this one,
@@ -11,7 +12,8 @@ The model's own confidence is never enough. An answer is CONFIRMED only when:
 Otherwise it is PENCILLED (fits, but not proven) or UNSURE (doesn't even fit).
 
 A check's `passed` is True, False, or None for "code can't tell" (e.g. a charade
-built from synonyms): None never confirms, but never blocks either.
+built from synonyms). None never confirms. It doesn't block either, except where the
+rules above need a yes: the pieces must build the answer, and a tie must be broken.
 """
 
 from collections import Counter
@@ -262,6 +264,9 @@ def _status(worksheet: Worksheet, checks: list[Check], step_checks: list[Check])
         return "unsure"
     if any(c.passed is False for c in checks) or worksheet.confidence != "confirmed":
         return "pencilled"
+    builds = by_name.get("wordplay builds the answer")
+    if builds is not None and not builds.passed:
+        return "pencilled"  # each step may be sound, but together they don't make the answer
     meaning = by_name.get("definition means the answer")
     if meaning is not None and not meaning.passed:
         return "pencilled"  # ambiguous wordplay and nothing ties the definition to it

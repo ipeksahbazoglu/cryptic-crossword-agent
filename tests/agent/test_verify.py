@@ -100,6 +100,50 @@ def test_unknown_word_is_not_confirmed() -> None:
     assert verdict.status == "pencilled"  # letters fit, but not a dictionary word
 
 
+def two_step_sheet(anagram_makes: str, charade_makes: str) -> Worksheet:
+    return worksheet(
+        answer="CARPAL",
+        definitions=[{"text": "floor covering", "position": "end"}],
+        wordplay=[
+            {
+                "mechanism": "anagram",
+                "indicator": "broken",
+                "fodder": "arc",
+                "produces": anagram_makes,
+                "explanation": "ARC rearranged",
+            },
+            {
+                "mechanism": "charade",
+                "indicator": None,
+                "fodder": "friend",
+                "produces": charade_makes,
+                "explanation": "a synonym",
+            },
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("anagram_makes", "charade_makes", "status"),
+    [
+        ("CAR", "PAL", "confirmed"),
+        ("RAC", "PAL", "pencilled"),  # a valid anagram, but RAC + PAL isn't CARPAL
+        ("CAR", "MATE", "pencilled"),
+    ],
+)
+def test_checked_steps_must_also_build_the_answer(
+    anagram_makes: str, charade_makes: str, status: str
+) -> None:
+    verdict = verify(
+        two_step_sheet(anagram_makes, charade_makes),
+        "Broken arc friend floor covering",
+        "6",
+        Dictionary(["carpal"]),
+    )
+
+    assert verdict.status == status
+
+
 def test_a_word_cannot_have_two_roles() -> None:
     step = worksheet().wordplay[0].model_copy(update={"fodder": "crime", "produces": "MERIC"})
     ws = worksheet(answer="MERIC", wordplay=[step], link_words=["Senator"])
