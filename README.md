@@ -133,7 +133,7 @@ Guardian cryptics, with no confirmed answer wrong in either.
   solves fit in a day.
 - **Not every mechanism can be checked by code yet.** Containers, deletions,
   homophones and double definitions are solved but stay "pencilled". So do charades
-  (CAR + PET) unless past clues back every part and no other answer fits.
+  (CAR + PET) unless past clues back every part and no other charade fits.
 - **Older blog layouts.** The parser reads about 90% of Guardian posts from 2014
   on; earlier posts use layouts it does not handle.
 

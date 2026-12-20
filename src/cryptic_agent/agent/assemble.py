@@ -15,7 +15,7 @@ tokens, so it is tried first, under rules that keep it from being over-confident
 from collections.abc import Collection
 from typing import Literal
 
-from cryptic_agent.agent.charade import Charade, find_charades, is_link
+from cryptic_agent.agent.charade import Charade, charade_words, find_charades, is_link
 from cryptic_agent.agent.fastpass import Candidate, FastPass, Span, clue_words
 from cryptic_agent.agent.verify import Verdict, verify
 from cryptic_agent.agent.worksheet import Worksheet, WorksheetDefinition, WorksheetStep
@@ -125,7 +125,7 @@ def solve_by_code(
         pattern=pattern,
         exclude_urls=exclude_urls,
     )
-    sheets += [_charade_worksheet(c, words) for c in charades]
+    sheets += [_charade_worksheet(c, charade_words(found.clue)) for c in charades]
     for sheet in sheets:
         verdict = verify(
             sheet,

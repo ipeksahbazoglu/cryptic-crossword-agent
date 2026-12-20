@@ -46,6 +46,7 @@ GUARDIAN_1 = "https://fifteensquared.net/guardian-1/"
 GUARDIAN_2 = "https://fifteensquared.net/guardian-2/"
 TIMES_1 = "https://times.example/1/"
 TIMES_2 = "https://times.example/2/"  # the only evidence for CAR + PET = CARPET
+TIMES_3 = "https://times.example/3/"  # the only evidence for a rival, CAR MAT
 
 # rowid, clue, answer, definition, source_url
 CLUES = [
@@ -61,6 +62,8 @@ CLUES = [
     (10, "Motor race has no finish, right? (3)", "CAR", "Motor", TIMES_2),
     (11, "Favourite kind of shop (3)", "PET", "Favourite", TIMES_2),
     (12, "Dear animal (3)", "PET", "Dear", TIMES_2),
+    (13, "Floor covering for driver's feet (3,3)", "CAR MAT", "Floor covering", TIMES_3),
+    (14, "Favourite rug (3)", "MAT", "Favourite", TIMES_3),
 ]
 CHARADES = [  # clue_rowid, charade, answer
     (1, "sailor", "AB"),
@@ -68,6 +71,9 @@ CHARADES = [  # clue_rowid, charade, answer
     (3, "sailor", "AB"),
     (4, "sailor", "SALT"),  # seen once: below the default min_support of 3
     (4, "a", "GR"),  # extraction noise, seen once
+    (8, "banger", "CAR"),  # mined often enough, but from a single puzzle
+    (9, "banger", "CAR"),
+    (10, "banger", "CAR"),
 ]
 INDICATORS = [  # clue_rowid, anagram, container, insertion, reversal
     (1, "sparkling", "", "", ""),

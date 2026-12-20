@@ -126,10 +126,11 @@ def definition_hits(
     length: int,
     lexicon: Lexicon,
     exclude_urls: Collection[str],
+    max_words: int = MAX_DEFINITION_WORDS,
 ) -> Iterator[DefinitionHit]:
     n = len(words)
-    spans = {Span(0, k) for k in range(1, min(MAX_DEFINITION_WORDS, n - 1) + 1)}
-    spans |= {Span(n - k, n) for k in range(1, min(MAX_DEFINITION_WORDS, n - 1) + 1)}
+    spans = {Span(0, k) for k in range(1, min(max_words, n - 1) + 1)}
+    spans |= {Span(n - k, n) for k in range(1, min(max_words, n - 1) + 1)}
     for span in sorted(spans, key=lambda s: (s.start, s.end)):
         raw = _phrase(words, span).strip(",.;:!?'\"")
         # A trailing 's often means "is"/"has" ("Love god's sparkling rose" =

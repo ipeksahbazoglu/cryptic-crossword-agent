@@ -10,7 +10,8 @@ The model's own confidence is never enough. An answer is CONFIRMED only when:
     ROES are all anagrams of "rose"), the lexicon links the definition to this one,
   - if any step is a charade: every step is one, each part and the definition have
     strict evidence (charade.py), the parts run in clue order with only link words
-    around them, and no rival answer can be explained, even on loose evidence,
+    around them, and the clue explains no other answer as a charade, even on loose
+    evidence (rivals by another mechanism are not looked for),
   - and the model itself is not unsure.
 Otherwise it is PENCILLED (fits, but not proven) or UNSURE (doesn't even fit).
 
@@ -316,7 +317,7 @@ def verify(
             Check(
                 name="charade is certain",
                 passed=None if problems else True,
-                detail="; ".join(problems) or "every part supported, no rival answer",
+                detail="; ".join(problems) or "every part supported, no rival charade",
             )
         )
     if others or charade:

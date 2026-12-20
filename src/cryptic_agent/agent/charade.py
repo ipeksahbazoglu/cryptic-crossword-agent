@@ -6,21 +6,30 @@ is the lexicon, held to two standards:
   accepting an answer  strict: accepted_answers() and accepted_letters() below say what
                        counts. The thesaurus alone never does.
   looking for rivals   loose: the thesaurus counts too, for parts and definitions. An
-                       answer is safe only when nothing else explains the clue even so.
+                       answer is safe only when no other charade explains the clue.
+
+Rivals by another mechanism are not looked for: "Like state analysis" (5) is the
+charade AS + SAY here, while verify() also accepts TASTE, an anagram of "state".
 
 Not found: parts out of clue order ("A after B"), and parts needing a mechanism of
 their own (a reversed or beheaded synonym).
 """
 
+import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
-from cryptic_agent.agent.fastpass import DefinitionHit, Span, clue_words, definition_hits, fits
+from cryptic_agent.agent.fastpass import DefinitionHit, Span, definition_hits, fits
 from cryptic_agent.lexicon.store import Lexicon
-from cryptic_agent.models import enumeration_lengths, normalize_answer, normalize_phrase
+from cryptic_agent.models import (
+    enumeration_lengths,
+    normalize_answer,
+    normalize_phrase,
+    strip_accents,
+)
 from cryptic_agent.tools.dictionary import Dictionary
 
-MAX_PART_WORDS = 4
+MAX_WORDS = 6  # in a part or definition; 'well-known' counts as two
 MAX_LITERAL_LETTERS = 3  # "a", "on", "the" used as they are; longer ones are rarely literal
 
 # Words that only connect definition and wordplay. Deliberately short: a word that
@@ -49,6 +58,15 @@ class Charade:
     definition: DefinitionHit
     parts: tuple[Part, ...]
     link_words: tuple[str, ...]
+
+
+def charade_words(clue: str) -> list[str]:
+    """The words normalize_phrase() sees, but keeping case and apostrophes.
+
+    verify() counts and orders words that way, so the search must split alike: if
+    'car-favourite' were one word here, a rival built from 'favourite' would be missed.
+    """
+    return [w for w in re.findall(r"[A-Za-z0-9'’]+", strip_accents(clue)) if normalize_phrase(w)]
 
 
 def is_link(word: str) -> bool:
@@ -87,7 +105,7 @@ def accepted_letters(text: str, lexicon: Lexicon, exclude_urls: Collection[str])
         for e in lexicon.abbreviations(t, exclude_urls=exclude_urls)
     }
     literal = normalize_answer(text)
-    if len(text.split()) == 1 and len(literal) <= MAX_LITERAL_LETTERS:
+    if literal.lower() == normalize_phrase(text) and len(literal) <= MAX_LITERAL_LETTERS:
         letters.add(literal)
     return letters
 
@@ -101,7 +119,7 @@ def _letters_by_span(
     """Every string of letters each run of words can stand for."""
     found: dict[Span, set[str]] = {}
     for start in range(len(words)):
-        for end in range(start + 1, min(start + MAX_PART_WORDS, len(words)) + 1):
+        for end in range(start + 1, min(start + MAX_WORDS, len(words)) + 1):
             text = " ".join(words[start:end])
             letters = accepted_letters(text, lexicon, exclude_urls)
             if not strict:
@@ -120,7 +138,7 @@ def _split(
     """
     if span.start == span.end:
         return None if letters else ((), ())
-    for end in range(span.start + 1, min(span.start + MAX_PART_WORDS, span.end) + 1):
+    for end in range(span.start + 1, min(span.start + MAX_WORDS, span.end) + 1):
         for piece in sorted(known[Span(span.start, end)], key=lambda p: (-len(p), p)):
             if piece != whole and letters.startswith(piece):
                 rest = _split(words, Span(end, span.end), letters[len(piece) :], known, whole)
@@ -138,7 +156,9 @@ def explain_part(
     fodder: str, produces: str, whole: str, lexicon: Lexicon, exclude_urls: Collection[str] = ()
 ) -> tuple[Part, ...] | None:
     """How the fodder's words supply these letters on strict evidence, or None."""
-    words = clue_words(fodder)
+    words = charade_words(fodder)
+    if not all(normalize_answer(w) for w in words):
+        return None  # a number: no evidence here accounts for it
     known = _letters_by_span(words, lexicon, exclude_urls, strict=True)
     found = _split(words, Span(0, len(words)), normalize_answer(produces), known, whole)
     return found[0] if found else None
@@ -169,10 +189,11 @@ def find_charades(
     strict: only evidence good enough to accept an answer. Otherwise the thesaurus
     counts too, which is how to look for rivals.
     """
-    words = clue_words(clue)
+    words = charade_words(clue)
     known = _letters_by_span(words, lexicon, exclude_urls, strict=strict)
     found: dict[str, Charade] = {}
-    for hit in definition_hits(words, sum(enumeration_lengths(enumeration)), lexicon, exclude_urls):
+    length = sum(enumeration_lengths(enumeration))
+    for hit in definition_hits(words, length, lexicon, exclude_urls, max_words=MAX_WORDS):
         answer = normalize_answer(hit.answer)
         if answer in found or not fits(dictionary, answer, enumeration, pattern):
             continue
