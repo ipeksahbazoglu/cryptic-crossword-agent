@@ -75,7 +75,8 @@ def url_variants(url: str) -> set[str]:
     of an older Guardian clue would not hide the clue's own explanation.
     """
     core = re.sub(r"^https?://(www\.)?", "", url.strip()).rstrip("/")
-    return {
+    # As stored, too: some sources have a file path ("nytimes/....puz"), not a URL.
+    return {url} | {
         f"{scheme}://{www}{core}{slash}"
         for scheme in ("http", "https")
         for www in ("", "www.")
@@ -170,6 +171,19 @@ class Lexicon:
             if mechanism not in counts
         ]
         return mined + curated
+
+    def clue_urls(self, clues: Collection[str]) -> dict[str, set[str]]:
+        """Where each of these clue texts was printed, keyed by its normalised text.
+
+        shortcut: reads every past clue (about 7 s), as their text has no index. Call it
+        once per run; store and index the normalised text if live solving ever needs it.
+        """
+        urls: dict[str, set[str]] = {normalize_phrase(clue): set() for clue in clues}
+        for clue, url in self._con.execute("SELECT clue, source_url FROM clue_refs"):
+            text = normalize_phrase(re.sub(r"\(\d[^()]*\)?\W*$", "", clue or ""))  # no "(5,2)"
+            if text in urls and url:
+                urls[text].add(url)
+        return urls
 
     def extra_words(self) -> list[str]:
         """Words to add to the dictionary: well-attested past answers and repaired UKACD entries."""
