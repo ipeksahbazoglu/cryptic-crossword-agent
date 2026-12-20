@@ -4,10 +4,11 @@ from typing import Any
 
 import pytest
 
-from cryptic_agent.agent.verify import Verdict, matches_pattern, verify
+from cryptic_agent.agent.verify import Verdict, verify
 from cryptic_agent.agent.worksheet import Worksheet
 from cryptic_agent.lexicon.store import Lexicon
 from cryptic_agent.tools.dictionary import Dictionary
+from cryptic_agent.tools.wordplay import matches_pattern
 
 DICTIONARY = Dictionary(["treason", "senator", "scrum", "pinch", "evergreen", "stand in", "bar"])
 CLUE = "Senator arranged crime"
@@ -100,7 +101,7 @@ def test_unknown_word_is_not_confirmed() -> None:
     assert verdict.status == "pencilled"  # letters fit, but not a dictionary word
 
 
-def two_step_sheet(anagram_makes: str, charade_makes: str) -> Worksheet:
+def two_step_sheet(anagram_makes: str, unchecked_makes: str) -> Worksheet:
     return worksheet(
         answer="CARPAL",
         definitions=[{"text": "floor covering", "position": "end"}],
@@ -113,10 +114,10 @@ def two_step_sheet(anagram_makes: str, charade_makes: str) -> Worksheet:
                 "explanation": "ARC rearranged",
             },
             {
-                "mechanism": "charade",
+                "mechanism": "other",  # code can't check it, which alone doesn't block
                 "indicator": None,
                 "fodder": "friend",
-                "produces": charade_makes,
+                "produces": unchecked_makes,
                 "explanation": "a synonym",
             },
         ],
@@ -124,7 +125,7 @@ def two_step_sheet(anagram_makes: str, charade_makes: str) -> Worksheet:
 
 
 @pytest.mark.parametrize(
-    ("anagram_makes", "charade_makes", "status"),
+    ("anagram_makes", "unchecked_makes", "status"),
     [
         ("CAR", "PAL", "confirmed"),
         ("RAC", "PAL", "pencilled"),  # a valid anagram, but RAC + PAL isn't CARPAL
@@ -132,10 +133,10 @@ def two_step_sheet(anagram_makes: str, charade_makes: str) -> Worksheet:
     ],
 )
 def test_checked_steps_must_also_build_the_answer(
-    anagram_makes: str, charade_makes: str, status: str
+    anagram_makes: str, unchecked_makes: str, status: str
 ) -> None:
     verdict = verify(
-        two_step_sheet(anagram_makes, charade_makes),
+        two_step_sheet(anagram_makes, unchecked_makes),
         "Broken arc friend floor covering",
         "6",
         Dictionary(["carpal"]),

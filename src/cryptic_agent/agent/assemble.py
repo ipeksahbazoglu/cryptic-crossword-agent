@@ -1,10 +1,11 @@
-"""Tier 0: solve a clue with code alone, when the fast pass already explains it.
+"""Tier 0: solve a clue with code alone, when the fast pass or a charade explains it.
 
 If the fast pass found a STRONG candidate (a definition at one end, wordplay from
 separate words), code can often write the whole worksheet itself. That costs no
 tokens, so it is tried first, under rules that keep it from being over-confident:
 
-  - the wordplay must have a recognised indicator next to it,
+  - the wordplay must have a recognised indicator next to it (a charade has none:
+    every part needs strict evidence instead, see charade.py),
   - every remaining clue word must be a genuine link word ("a", "for", "in", ...),
   - the worksheet must pass the same verify() as any model-written one,
   - and exactly one answer may survive: if two different answers can both be
@@ -14,23 +15,12 @@ tokens, so it is tried first, under rules that keep it from being over-confident
 from collections.abc import Collection
 from typing import Literal
 
+from cryptic_agent.agent.charade import Charade, find_charades, is_link
 from cryptic_agent.agent.fastpass import Candidate, FastPass, Span, clue_words
 from cryptic_agent.agent.verify import Verdict, verify
 from cryptic_agent.agent.worksheet import Worksheet, WorksheetDefinition, WorksheetStep
 from cryptic_agent.lexicon.store import Lexicon
-from cryptic_agent.models import normalize_phrase
 from cryptic_agent.tools.dictionary import Dictionary
-
-# Words that only connect definition and wordplay. Deliberately short: a word that
-# could plausibly be an indicator or part of a definition does not belong here.
-LINK_WORDS = frozenset(
-    {
-        "a", "an", "and", "are", "as", "at", "be", "being", "by", "for", "from",
-        "gets", "getting", "gives", "giving", "has", "have", "in", "is", "it", "its",
-        "makes", "making", "of", "on", "or", "provides", "s", "shows", "so", "that",
-        "the", "this", "to", "was", "when", "where", "which", "while", "with",
-    }
-)  # fmt: skip
 
 EXPLANATIONS = {
     "anagram": "anagram of {fodder}",
@@ -60,8 +50,7 @@ def _worksheets(candidate: Candidate, words: list[str]) -> list[Worksheet]:
                 | _covered(wordplay.indicator_span)
             )
             leftover = [words[i] for i in range(len(words)) if i not in used]
-            leftover_words = [w for w in (normalize_phrase(x) for x in leftover) if w]
-            if any(part not in LINK_WORDS for w in leftover_words for part in w.split()):
+            if not all(is_link(w) for w in leftover):
                 continue
             definition_text = " ".join(words[definition.span.start : definition.span.end])
             position: Literal["start", "end"] = "start" if definition.span.start == 0 else "end"
@@ -89,6 +78,32 @@ def _worksheets(candidate: Candidate, words: list[str]) -> list[Worksheet]:
     return sheets
 
 
+def _charade_worksheet(charade: Charade, words: list[str]) -> Worksheet:
+    span = charade.definition.span
+    return Worksheet(
+        answer=charade.answer,
+        definitions=[
+            WorksheetDefinition(
+                text=" ".join(words[span.start : span.end]),
+                position="start" if span.start == 0 else "end",
+            )
+        ],
+        wordplay=[
+            WorksheetStep(
+                mechanism="charade",
+                indicator=None,
+                fodder=part.text,
+                produces=part.letters,
+                explanation=f"{part.text!r} gives {part.letters}",
+            )
+            for part in charade.parts
+        ],
+        link_words=list(charade.link_words),
+        confidence="confirmed",
+        alternatives=[],
+    )
+
+
 def solve_by_code(
     found: FastPass,
     dictionary: Dictionary,
@@ -100,19 +115,29 @@ def solve_by_code(
     """A confirmed worksheet if code alone explains the clue unambiguously, else None."""
     words = clue_words(found.clue)
     confirmed: dict[str, tuple[Worksheet, Verdict]] = {}
-    for candidate in found.strong:
-        for sheet in _worksheets(candidate, words):
-            verdict = verify(
-                sheet,
-                found.clue,
-                found.enumeration,
-                dictionary,
-                pattern=pattern,
-                lexicon=lexicon,
-                exclude_urls=exclude_urls,
-            )
-            if verdict.status == "confirmed":
-                confirmed.setdefault(verdict.answer, (sheet, verdict))
+    sheets = [sheet for candidate in found.strong for sheet in _worksheets(candidate, words)]
+    charades = find_charades(
+        found.clue,
+        found.enumeration,
+        dictionary,
+        lexicon,
+        strict=True,
+        pattern=pattern,
+        exclude_urls=exclude_urls,
+    )
+    sheets += [_charade_worksheet(c, words) for c in charades]
+    for sheet in sheets:
+        verdict = verify(
+            sheet,
+            found.clue,
+            found.enumeration,
+            dictionary,
+            pattern=pattern,
+            lexicon=lexicon,
+            exclude_urls=exclude_urls,
+        )
+        if verdict.status == "confirmed":
+            confirmed.setdefault(verdict.answer, (sheet, verdict))
     if len(confirmed) == 1:
         return next(iter(confirmed.values()))
     return None  # nothing assembled, or ambiguous: let the model decide

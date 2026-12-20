@@ -45,6 +45,7 @@ def fake_ukacd_zip(tmp_path: Path) -> Path:
 GUARDIAN_1 = "https://fifteensquared.net/guardian-1/"
 GUARDIAN_2 = "https://fifteensquared.net/guardian-2/"
 TIMES_1 = "https://times.example/1/"
+TIMES_2 = "https://times.example/2/"  # the only evidence for CAR + PET = CARPET
 
 # rowid, clue, answer, definition, source_url
 CLUES = [
@@ -55,6 +56,11 @@ CLUES = [
     (5, "See 2 (5)", "PRECIS", "2", GUARDIAN_1),  # cross-reference: not a definition
     (6, "Summary of new car spice (6)", "PRÉCIS", "Summary", GUARDIAN_2),
     (7, "No answer recorded (5)", None, None, TIMES_1),
+    (8, "Underlay goes below this floor covering (6)", "CARPET", "floor covering", TIMES_2),
+    (9, "Vehicle in scary film (3)", "CAR", "Vehicle", TIMES_2),
+    (10, "Motor race has no finish, right? (3)", "CAR", "Motor", TIMES_2),
+    (11, "Favourite kind of shop (3)", "PET", "Favourite", TIMES_2),
+    (12, "Dear animal (3)", "PET", "Dear", TIMES_2),
 ]
 CHARADES = [  # clue_rowid, charade, answer
     (1, "sailor", "AB"),
@@ -72,6 +78,13 @@ INDICATORS = [  # clue_rowid, anagram, container, insertion, reversal
 MOBY_LINES = [
     "joyful,festive,glad,merry",
     "summary,precis,digest",
+    # Links no past clue backs, for charades: enough for a rival, never for an answer.
+    "automobile,car",
+    "rug,carpet",
+    "favourite,pal",
+    "floor covering,carpal",
+    "motor,carp",
+    "dear,et",
 ]
 
 
