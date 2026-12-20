@@ -90,6 +90,7 @@ def test_url_variants() -> None:
     assert "https://www.fifteensquared.net/2021/04/26/guardian-28429/" in variants
     assert "http://fifteensquared.net/2021/04/26/guardian-28429" in variants
     assert len(variants) == 8
+    assert "nytimes/Cryptic 1.puz" in url_variants("nytimes/Cryptic 1.puz")  # stored as a path
 
 
 def test_excluded_puzzles_drop_out_of_every_lookup(

@@ -161,3 +161,12 @@ def select_letters(text: str, which: LetterSelection) -> SelectionResult:
         squashed = "".join(words)
         letters = squashed[0::2] if which == "odd" else squashed[1::2]
     return SelectionResult(which=which, letters=letters)
+
+
+def matches_pattern(answer: str, pattern: str) -> bool:
+    """'M?R?N?U?S' (or with _ or .) against an answer; pattern letters must match."""
+    letters = normalize_answer(answer)
+    slots = [c for c in pattern.upper() if c.isalpha() or c in "?_."]
+    return len(slots) == len(letters) and all(
+        s in "?_." or s == a for s, a in zip(slots, letters, strict=True)
+    )
