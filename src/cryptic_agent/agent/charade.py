@@ -88,7 +88,7 @@ def _past_answers(text: str, lexicon: Lexicon, exclude_urls: Collection[str]) ->
 
 # --- what counts as evidence when ACCEPTING a charade ---
 # Measured on Guardian clues with no model: with the thesaurus counting as well, 11 of
-# 263 confirmed charades were wrong; with these rules 0 of 164, and 0 of 189 on older
+# 263 confirmed charades were wrong; with these rules 0 of 165, and 0 of 192 on older
 # held-out puzzles. To relax either rule, add lexicon.synonyms() to it.
 
 
