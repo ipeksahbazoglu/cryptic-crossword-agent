@@ -9,9 +9,10 @@ from typing import Any
 
 import pytest
 
+from cryptic_agent.agent import charade
 from cryptic_agent.agent.assemble import solve_by_code
 from cryptic_agent.agent.charade import accepted_letters, charade_words, find_charades
-from cryptic_agent.agent.fastpass import fast_pass
+from cryptic_agent.agent.fastpass import DefinitionHit, Span, fast_pass
 from cryptic_agent.agent.verify import Status, verify
 from cryptic_agent.agent.worksheet import Worksheet
 from cryptic_agent.lexicon.store import Lexicon
@@ -283,3 +284,15 @@ def test_a_quote_after_the_possessive_does_not_hide_a_rival(lexicon: Lexicon) ->
 
     assert by_verify(ws, clue, lexicon) == "confirmed"
     assert by_verify(ws, clue, lexicon, WITH_RIVAL) == "pencilled"
+
+
+def test_the_first_parse_of_an_answer_is_kept(
+    lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = DefinitionHit("CARPET", "floor covering", Span(2, 4), "past clues (1)")
+    later = DefinitionHit("CARPET", "floor covering", Span(2, 4), "thesaurus")
+    monkeypatch.setattr(charade, "definition_hits", lambda *a, **k: iter([first, later]))
+
+    loose = find_charades(CLUE, "6", CARPET, lexicon, strict=False)
+
+    assert [c.definition.source for c in loose] == ["past clues (1)"]

@@ -8,12 +8,14 @@ The model's own confidence is never enough. An answer is CONFIRMED only when:
     cryptic definitions have none, so they stay pencilled; so does a homophone),
   - the pieces the steps produce join up into the answer,
   - every clue word, and every sign like £, has exactly one role (definition,
-    indicator, fodder or link); a sign is never a link word, and a step whose fodder
-    holds a sign or number is never checked (£ or 50 may stand for L),
-  - past clues in the lexicon link every definition to this answer (the thesaurus alone
-    is not enough). Mechanics prove letters, not meaning, and a rival answer may come
-    from another mechanism or from the same one (SORE, ORES and ROES are all anagrams
-    of "rose"), so this is asked of every answer,
+    indicator, fodder or link); a link word must be a genuine one ("a", "for", "in":
+    charade.LINK_WORDS), a double or cryptic definition step gives no role, and a step
+    whose fodder holds a sign or number, or whose indicator is a number, is unchecked,
+  - a hidden word has an indicator and is not just whole words of its fodder,
+  - past clues in the lexicon link every definition to this answer (the thesaurus
+    alone is not enough unless THESAURUS_COUNTS is set). Mechanics prove letters, not
+    meaning, and a rival answer may come from another mechanism or from the same one
+    (SORE, ORES and ROES are all anagrams of "rose"), so this is asked of every answer,
   - if any step is a charade: every step is one, each part has strict evidence
     (charade.py), the parts run in clue order with only link words around them, and
     the clue explains no other answer as a charade, even on loose evidence and as
@@ -43,10 +45,12 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from cryptic_agent.agent.charade import (
+    _variants,
     accepted_answers,
     explain_part,
     find_charades,
     in_clue_order,
+    is_link,
 )
 from cryptic_agent.agent.worksheet import Worksheet, WorksheetStep
 from cryptic_agent.lexicon.store import Lexicon
@@ -183,7 +187,9 @@ def _check_step(
         return Check(name=name, passed=False, detail="fodder is not words of the clue")
     if step.indicator and not _in_clue(clue, step.indicator):
         return Check(name=name, passed=False, detail=f"indicator {step.indicator!r} not in clue")
-    if not step.indicator and (chained or step.mechanism == "deletion"):
+    if step.indicator and any(c.isdigit() for c in step.indicator):  # "10": a cross-reference
+        return Check(name=name, passed=None, detail="a number is not an indicator")
+    if not step.indicator and (chained or step.mechanism in ("deletion", "hidden_word")):
         return Check(name=name, passed=None, detail="no indicator in the clue for this")
 
     fodder, produces = normalize_answer(step.fodder), normalize_answer(step.produces)
@@ -191,6 +197,10 @@ def _check_step(
         ok = sorted(fodder) == sorted(produces) and fodder != produces
         return Check(name=name, passed=ok, detail="letters rearrange" if ok else "letters differ")
     if step.mechanism == "hidden_word":
+        words = [normalize_answer(w) for w in step.fodder.split()]
+        runs = {"".join(words[i:j]) for i, j in combinations(range(len(words) + 1), 2)}
+        if produces in runs or produces[::-1] in runs:
+            return Check(name=name, passed=False, detail="whole words, not hidden in them")
         ok = produces in fodder or produces[::-1] in fodder
         return Check(name=name, passed=ok, detail="hidden there" if ok else "not hidden there")
     if step.mechanism in ("acrostic", "alternation"):
@@ -291,6 +301,22 @@ def _other_words(
             made = _outcomes(step, fodder)
             found |= {w for w in made if len(w) == len(answer) and w in dictionary}
     return found - {answer}
+
+
+# Measured on tier 0 (PR #28): with the thesaurus counting, 2 wrong confirms in 31,720
+# clues (TERSE, SPONGE); without it 0, at the cost of 105 right ones. Charades never
+# count the thesaurus, whatever this says.
+THESAURUS_COUNTS = False
+
+
+def _means(
+    text: str, answer: str, lexicon: Lexicon, exclude_urls: Collection[str], *, charade: bool
+) -> bool:
+    """Does the lexicon link this definition to the answer?"""
+    if answer in accepted_answers(text, lexicon, exclude_urls):
+        return True
+    thesaurus = {t for v in _variants(text) for t in lexicon.synonyms(v, length=len(answer))}
+    return THESAURUS_COUNTS and not charade and answer in thesaurus
 
 
 def verify(
@@ -395,11 +421,12 @@ def verify(
             )
         )
 
+    # Double and cryptic definition steps are checked by nothing, so give no role.
     roles = [d.text for d in worksheet.definitions]
-    roles += [s.indicator for s in worksheet.wordplay if s.indicator]
+    roles += [s.indicator for s in steps if s.indicator]
     # Letters from an earlier step are not clue words, so they take no role.
     chained = [s for s, j in zip(steps, builds_on, strict=True) if j is not None]
-    roles += [s.fodder for s in worksheet.wordplay if not any(s is c for c in chained)]
+    roles += [s.fodder for s in steps if not any(s is c for c in chained)]
     signs = _symbols("".join(roles))  # £ stands for letters: a link word never explains it
     roles += worksheet.link_words
     # Count words, so a repeated clue word needs a role each time it appears, and no
@@ -410,9 +437,13 @@ def verify(
     and_lit = any(d.position == "whole" for d in worksheet.definitions)
     missing = sorted((in_clue - in_roles).elements())
     reused = [] if and_lit else sorted((in_roles - in_clue).elements())
-    problems = [f"unexplained: {missing}"] * bool(missing) + [
-        f"used more often than it appears: {reused}"
-    ] * bool(reused)
+    # A leftover word the worksheet calls a link must really be one: "a", "for", "in"...
+    not_links = [w for w in worksheet.link_words if not is_link(w)]
+    problems = (
+        [f"unexplained: {missing}"] * bool(missing)
+        + [f"used more often than it appears: {reused}"] * bool(reused)
+        + [f"not link words: {not_links}"] * bool(not_links)
+    )
     checks.append(
         Check(
             name="every word has a role",
@@ -450,15 +481,16 @@ def verify(
     # mechanism may make another word of the same clue. Past clues only: with the
     # thesaurus, "Clear" broke a tie for TERSE (RESET) and "tub" was SPONGE (BREATH).
     supported = lexicon is not None and all(
-        answer in accepted_answers(d.text, lexicon, exclude_urls) for d in worksheet.definitions
+        _means(d.text, answer, lexicon, exclude_urls, charade=charade)
+        for d in worksheet.definitions
     )  # each one: a second "definition" could soak up a word nothing else explains
     checks.append(
         Check(
             name="definition means the answer",
             passed=True if supported else None,
-            detail="found in past clues"
+            detail="found in the lexicon"
             if supported
-            else "not found in past clues"
+            else "no past clue links the definition to it"
             + (f"; the wordplay also gives {', '.join(others[:5])}" if others else ""),
         )
     )

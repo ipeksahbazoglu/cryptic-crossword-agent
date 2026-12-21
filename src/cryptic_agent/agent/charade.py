@@ -197,7 +197,9 @@ def find_charades(
     length = sum(enumeration_lengths(enumeration))
     for hit in definition_hits(words, length, lexicon, exclude_urls, max_words=MAX_WORDS):
         answer = normalize_answer(hit.answer)
-        if answer in found or not fits(dictionary, answer, enumeration, pattern):
+        if answer in found:
+            continue  # the first parse is kept
+        if not fits(dictionary, answer, enumeration, pattern):
             # A rival need only be as real as verify() asks: CAR PAL (3,3), word by word.
             if strict or not check_answer(dictionary, answer, enumeration).valid:
                 continue

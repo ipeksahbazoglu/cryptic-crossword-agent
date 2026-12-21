@@ -5,6 +5,7 @@ from typing import Any, cast
 
 import pytest
 
+from cryptic_agent.agent import verify as verify_module
 from cryptic_agent.agent.verify import Verdict, verify
 from cryptic_agent.agent.worksheet import Worksheet
 from cryptic_agent.lexicon.store import Evidence, Lexicon
@@ -113,7 +114,7 @@ def test_unexplained_clue_word() -> None:
 
 
 def test_link_words_count_as_roles() -> None:
-    verdict = run(worksheet(link_words=["our"]), clue="Senator arranged our crime")
+    verdict = run(worksheet(link_words=["for"]), clue="Senator arranged for crime")
 
     assert verdict.status == "confirmed"
 
@@ -991,3 +992,78 @@ def test_and_lit_cannot_reverse_words_outside_the_clue() -> None:
 
     assert step_results(verdict) != [True]
     assert verdict.status == "pencilled"
+
+
+# --- words a worksheet cannot wave away ---------------------------------------------
+
+
+@pytest.mark.parametrize("links", [["prohibit"], ["10"]])
+def test_only_genuine_link_words_may_be_left_over(links: list[str]) -> None:
+    clue = f"Senator arranged {links[0]} crime"
+
+    assert run(worksheet(link_words=links), clue=clue).status == "pencilled"
+    assert run(worksheet(link_words=["for"]), clue="Senator arranged for crime").status == (
+        "confirmed"
+    )
+
+
+@pytest.mark.parametrize("mechanism", ["double_definition", "cryptic_definition"])
+def test_a_definition_step_cannot_soak_up_words(mechanism: str) -> None:
+    extra = step(mechanism, "prohibit", "defending", "TREASON")
+    ws = worksheet(wordplay=[*worksheet().wordplay, extra])
+
+    verdict = run(ws, clue="Senator arranged prohibit defending crime")
+
+    assert verdict.status == "pencilled"
+
+
+@pytest.mark.parametrize(
+    ("fodder", "produces"),
+    [("defending base", "BASE"), ("like crude oil", "CRUDEOIL")],
+)
+def test_a_whole_word_is_not_hidden(fodder: str, produces: str) -> None:
+    clue = f"Support in {fodder}"
+    steps = [step("hidden_word", "in", fodder, produces)]
+    lexicon = means(support=produces)
+
+    verdict = verify(
+        worksheet(
+            answer=produces,
+            definitions=[{"text": "Support", "position": "start"}],
+            wordplay=steps,
+        ),
+        clue,
+        str(len(produces)),
+        Dictionary([produces]),
+        lexicon=lexicon,
+    )
+
+    assert step_results(verdict) == [False]
+    assert verdict.status == "pencilled"
+
+
+def test_a_hidden_word_needs_an_indicator() -> None:
+    steps = [step("hidden_word", None, "Plan etiquette", "PLANET")]
+
+    verdict = check_parse(
+        "Plan etiquette world", "PLANET", "world", steps, lexicon=means(world="PLANET")
+    )
+
+    assert step_results(verdict) == [None]
+    assert verdict.status == "pencilled"
+
+
+def test_a_number_is_not_an_indicator() -> None:
+    step_ = worksheet().wordplay[0].model_copy(update={"indicator": "10"})
+
+    assert run(worksheet(wordplay=[step_]), clue="Senator 10 crime").status == "pencilled"
+
+
+def test_the_thesaurus_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The owner may let the thesaurus count again: one constant, and it must work.
+    lexicon = means(crime="TREASON", thesaurus=True)
+    assert run(worksheet(), lexicon=lexicon).status == "pencilled"
+
+    monkeypatch.setattr(verify_module, "THESAURUS_COUNTS", True)
+
+    assert run(worksheet(), lexicon=lexicon).status == "confirmed"
