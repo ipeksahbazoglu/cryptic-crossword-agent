@@ -37,7 +37,40 @@ def worksheet(**overrides: Any) -> Worksheet:
     return Worksheet.model_validate(fields)
 
 
+class Links:
+    """Stands in for the lexicon: links each definition to an answer, nothing else.
+
+    As past clues by default; `thesaurus=True` gives the links as thesaurus entries only.
+    """
+
+    def __init__(self, *, thesaurus: bool = False, **links: str) -> None:
+        self.links = {normalize_phrase(k.replace("_", " ")): v for k, v in links.items()}
+        self.thesaurus = thesaurus
+
+    def definition_answers(
+        self, phrase: str, *, length: int | None = None, exclude_urls: Collection[str] = ()
+    ) -> list[Evidence]:
+        found = self.links.get(normalize_phrase(phrase))
+        return [Evidence(found, 1)] if found and not self.thesaurus else []
+
+    def synonyms(self, phrase: str, *, length: int | None = None) -> list[str]:
+        found = self.links.get(normalize_phrase(phrase))
+        return [found] if found and self.thesaurus else []
+
+    def abbreviations(
+        self, phrase: str, *, min_support: int = 3, exclude_urls: Collection[str] = ()
+    ) -> list[Evidence]:
+        return []
+
+
+def means(
+    phrases: dict[str, str] | None = None, *, thesaurus: bool = False, **links: str
+) -> Lexicon:
+    return cast(Lexicon, Links(thesaurus=thesaurus, **(phrases or {}), **links))
+
+
 def run(ws: Worksheet, clue: str = CLUE, enumeration: str = "7", **kw: Any) -> Verdict:
+    kw.setdefault("lexicon", means(crime="TREASON"))
     return verify(ws, clue, enumeration, DICTIONARY, **kw)
 
 
@@ -116,7 +149,7 @@ def two_step_sheet(anagram_makes: str, unchecked_makes: str) -> Worksheet:
                 "explanation": "ARC rearranged",
             },
             {
-                "mechanism": "other",  # code can't check it, which alone doesn't block
+                "mechanism": "other",  # code can't check it
                 "indicator": None,
                 "fodder": "friend",
                 "produces": unchecked_makes,
@@ -129,7 +162,7 @@ def two_step_sheet(anagram_makes: str, unchecked_makes: str) -> Worksheet:
 @pytest.mark.parametrize(
     ("anagram_makes", "unchecked_makes", "status"),
     [
-        ("CAR", "PAL", "confirmed"),
+        ("CAR", "PAL", "pencilled"),  # every step must be checked, and PAL isn't
         ("RAC", "PAL", "pencilled"),  # a valid anagram, but RAC + PAL isn't CARPAL
         ("CAR", "MATE", "pencilled"),
     ],
@@ -142,6 +175,7 @@ def test_checked_steps_must_also_build_the_answer(
         "Broken arc friend floor covering",
         "6",
         Dictionary(["carpal"]),
+        lexicon=means(floor_covering="CARPAL"),
     )
 
     assert verdict.status == status
@@ -231,11 +265,16 @@ def test_excluded_puzzles_cannot_supply_the_definition(
     assert verdict.status == "pencilled"
 
 
-def test_unambiguous_wordplay_needs_no_lexicon() -> None:
-    verdict = run(worksheet())  # SENATOR has one anagram in this dictionary
+@pytest.mark.parametrize(
+    "lexicon",
+    [None, means(), means(crime="TREASON", thesaurus=True)],
+    ids=["no lexicon", "no link", "thesaurus only"],
+)
+def test_unambiguous_wordplay_still_needs_the_definition(lexicon: Lexicon | None) -> None:
+    # SENATOR has one anagram in this dictionary, but that says nothing about "crime".
+    verdict = run(worksheet(), lexicon=lexicon)
 
-    assert verdict.status == "confirmed"
-    assert "definition means the answer" not in [c.name for c in verdict.checks]
+    assert verdict.status == "pencilled"
 
 
 # --- things that make an answer unsure ------------------------------------------------
@@ -310,7 +349,12 @@ def test_hidden_word_with_a_split_indicator() -> None:
         ],
     )
 
-    verdict = run(ws, clue="Serving of delicious crumble for crowd", enumeration="5")
+    verdict = run(
+        ws,
+        clue="Serving of delicious crumble for crowd",
+        enumeration="5",
+        lexicon=means(crowd="SCRUM"),
+    )
 
     assert verdict.status == "confirmed"
 
@@ -334,6 +378,7 @@ def test_acrostic_with_hyphenated_enumeration() -> None:
         ws,
         clue="Locum openings for some trainee and new doctors in Norfolk",
         enumeration="5-2",
+        lexicon=means(locum="STANDIN"),
     )
 
     assert verdict.status == "confirmed"
@@ -354,25 +399,6 @@ def test_matches_pattern(answer: str, pattern: str, fits: bool) -> None:
 
 
 # --- deletions, and steps that work on an earlier step's letters ---------------------
-
-
-class Thesaurus:
-    """Stands in for the lexicon: links each definition to answers, nothing else."""
-
-    def __init__(self, **links: str) -> None:
-        self.links = {normalize_phrase(k.replace("_", " ")): v for k, v in links.items()}
-
-    def definition_answers(
-        self, phrase: str, *, length: int | None = None, exclude_urls: Collection[str] = ()
-    ) -> list[Evidence]:
-        return []
-
-    def synonyms(self, phrase: str, *, length: int | None = None) -> list[str]:
-        return [self.links[p]] if (p := normalize_phrase(phrase)) in self.links else []
-
-
-def means(**links: str) -> Lexicon:
-    return cast(Lexicon, Thesaurus(**links))
 
 
 SUBTRACTIVE = "Trade documentaries with aim to leave without a partner"
@@ -780,7 +806,9 @@ def test_a_fodder_in_the_clue_is_clue_words_not_an_earlier_steps_letters() -> No
         step("reversal", "returned", "ten", "NET"),
     ]
 
-    verdict = check_parse(clue, "TENNET", "principle", steps, links=("for",))
+    lexicon = means(principle="TENNET")
+
+    verdict = check_parse(clue, "TENNET", "principle", steps, links=("for",), lexicon=lexicon)
 
     assert verdict.status == "confirmed"
 
@@ -822,4 +850,144 @@ def test_a_charade_cannot_be_chained_or_mixed(
 
     verdict = check_parse(clue, "CARPET", "floor covering", steps, lexicon=lexicon)
 
+    assert verdict.status == "pencilled"
+
+
+# --- routes to a wrong confirmation that are closed ----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("clue", "steps", "links"),
+    [
+        (  # a homophone: code can't hear, so it never checks one
+            "Broken arc said pal floor covering",
+            [step("anagram", "Broken", "arc", "CAR"), step("homophone", "said", "pal", "PAL")],
+            (),
+        ),
+        (  # nothing hidden: an empty run of letters is in every word
+            "Some in net lap broken world",
+            [step("hidden_word", "in", "Some", ""), step("anagram", "broken", "net lap", "PLANET")],
+            (),
+        ),
+        (  # both at once
+            "Some in plant said world",
+            [step("hidden_word", "in", "Some", ""), step("homophone", "said", "plant", "PLANET")],
+            (),
+        ),
+    ],
+)  # fmt: skip
+def test_every_step_must_make_letters_code_can_check(
+    clue: str, steps: list[dict[str, Any]], links: tuple[str, ...]
+) -> None:
+    answer = "".join(s["produces"] for s in steps)
+    definition = " ".join(clue.split()[-2 if answer == "CARPAL" else -1 :])
+    lexicon = means({definition: answer})
+
+    verdict = check_parse(clue, answer, definition, steps, links=links, lexicon=lexicon)
+
+    assert not all(step_results(verdict))
+    assert verdict.status == "pencilled"
+
+
+def test_another_mechanism_making_another_word_needs_the_definition() -> None:
+    # "turned" can mean a reversal (SPOT) or an anagram (STOP, POTS, ...): only STOP
+    # is a halt. The reversal alone has no rival, so only the definition can tell.
+    words = ["spot", "post", "pots", "opts"]
+    lexicon = means(halt="STOP")
+
+    tries = (("reversal", "SPOT", "pencilled"), ("anagram", "STOP", "confirmed"))
+    for mechanism, answer, status in tries:
+        steps = [step(mechanism, "turned", "Tops", answer)]
+        verdict = check_parse("Tops turned halt", answer, "halt", steps, *words, lexicon=lexicon)
+        assert verdict.status == status, mechanism
+
+
+@pytest.mark.parametrize(
+    ("clue", "answer", "definition", "steps", "rivals"),
+    [
+        (  # a tie between anagrams, broken by a thesaurus entry
+            "Rose broken painful", "SORE", "painful",
+            [step("anagram", "broken", "Rose", "SORE")], ("eros", "ores", "roes"),
+        ),
+        (  # no rival at all, and only the thesaurus links the definition
+            "Plan etiquette in world", "PLANET", "world",
+            [step("hidden_word", "in", "Plan etiquette", "PLANET")], (),
+        ),
+    ],
+)  # fmt: skip
+def test_the_thesaurus_alone_never_links_the_definition(
+    clue: str, answer: str, definition: str, steps: list[dict[str, Any]], rivals: tuple[str, ...]
+) -> None:
+    thesaurus = means({definition: answer}, thesaurus=True)
+    past_clue = means({definition: answer})
+
+    assert check_parse(clue, answer, definition, steps, *rivals, lexicon=past_clue).status == (
+        "confirmed"
+    )
+    verdict = check_parse(clue, answer, definition, steps, *rivals, lexicon=thesaurus)
+    assert verdict.status == "pencilled"
+
+
+def test_a_definition_with_no_meaning_is_not_confirmed() -> None:
+    # RATS is the only word the reversal makes, but "planet" doesn't mean it.
+    steps = [step("reversal", "back", "Star", "RATS")]
+
+    verdict = check_parse("Star back for planet", "RATS", "planet", steps, links=("for",))
+
+    assert step_results(verdict) == [True]
+    assert verdict.status == "pencilled"
+
+
+@pytest.mark.parametrize("definition", ["see 12", "7 down"])
+def test_a_cross_reference_is_not_a_definition(definition: str) -> None:
+    # The lexicon may well have "see 12" from some other puzzle: it means nothing here.
+    steps = [step("anagram", "mixed", "Pierce", "RECIPE")]
+    lexicon = means({definition: "RECIPE"})
+
+    clue = f"Pierce mixed {definition}"
+
+    verdict = check_parse(clue, "RECIPE", definition, steps, lexicon=lexicon)
+
+    assert verdict.status == "pencilled"
+
+
+@pytest.mark.parametrize("links", [[], ["£"]])
+def test_a_symbol_in_the_clue_needs_a_role(links: list[str]) -> None:
+    # A sign stands for letters, so it is never a mere link word.
+    verdict = run(worksheet(link_words=links), clue="Senator arranged £ crime")
+
+    assert verdict.status == "pencilled"
+
+
+def test_every_definition_must_mean_the_answer() -> None:
+    # A second "definition" would otherwise soak up a word nothing else explains.
+    definitions = [{"text": "Crime", "position": "start"}, {"text": "nonsense", "position": "end"}]
+
+    ws = worksheet(definitions=definitions)
+
+    assert run(ws, clue="Crime Senator arranged nonsense").status == "pencilled"
+
+
+@pytest.mark.parametrize("sign", ["£", "50"])
+def test_a_symbol_or_number_in_the_fodder_is_not_checked(sign: str) -> None:
+    # £ or 50 stands for letters (L, say) that the anagram would be ignoring.
+    step = worksheet().wordplay[0].model_copy(update={"fodder": f"Senator {sign}"})
+
+    verdict = run(worksheet(wordplay=[step]), clue=f"Senator {sign} arranged crime")
+
+    assert step_results(verdict) != [True]
+    assert verdict.status == "pencilled"
+
+
+def test_and_lit_cannot_reverse_words_outside_the_clue() -> None:
+    sheet = worksheet(
+        answer="TSAR",
+        definitions=[{"text": "Rat star back", "position": "whole"}],
+        wordplay=[step("reversal", "back", "rast", "TSAR")],
+    )
+    lexicon = means(rat_star_back="TSAR")
+
+    verdict = verify(sheet, "Rat star back", "4", Dictionary(["tsar"]), lexicon=lexicon)
+
+    assert step_results(verdict) != [True]
     assert verdict.status == "pencilled"

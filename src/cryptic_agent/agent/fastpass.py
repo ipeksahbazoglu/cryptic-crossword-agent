@@ -132,7 +132,7 @@ def definition_hits(
     spans = {Span(0, k) for k in range(1, min(max_words, n - 1) + 1)}
     spans |= {Span(n - k, n) for k in range(1, min(max_words, n - 1) + 1)}
     for span in sorted(spans, key=lambda s: (s.start, s.end)):
-        raw = _phrase(words, span).strip(",.;:!?'\"")
+        raw = _phrase(words, span).strip(",.;:!?'\"‘’“”")
         # A trailing 's often means "is"/"has" ("Love god's sparkling rose" =
         # "Love god is ..."), so also try the span without it.
         texts = [raw]

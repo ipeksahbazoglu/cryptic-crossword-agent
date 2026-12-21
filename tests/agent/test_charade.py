@@ -265,3 +265,21 @@ def test_what_a_part_may_supply(lexicon: Lexicon) -> None:
 def test_an_excluded_puzzle_supplies_no_abbreviation(lexicon: Lexicon) -> None:
     assert "CAR" in accepted_letters("banger", lexicon, ())
     assert accepted_letters("banger", lexicon, (CARPET_PUZZLE,)) == set()
+
+
+def test_a_rival_may_be_two_words(lexicon: Lexicon) -> None:
+    # (3,3): CAR PAL is as good as CAR PET, though neither is stored whole.
+    words = Dictionary(["car", "pet"])
+    ws = sheet(*CAR_PET)
+
+    assert verify(ws, CLUE, "3,3", words, lexicon=lexicon).status == "confirmed"
+    words_and_rival = Dictionary(["car", "pet", "pal"])
+    assert verify(ws, CLUE, "3,3", words_and_rival, lexicon=lexicon).status == "pencilled"
+
+
+def test_a_quote_after_the_possessive_does_not_hide_a_rival(lexicon: Lexicon) -> None:
+    clue = "Vehicle ‘favourite’s’ floor covering"
+    ws = sheet(CAR_PET[0], step("favourite’s", "PET"))
+
+    assert by_verify(ws, clue, lexicon) == "confirmed"
+    assert by_verify(ws, clue, lexicon, WITH_RIVAL) == "pencilled"

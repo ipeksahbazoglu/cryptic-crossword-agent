@@ -8,8 +8,9 @@ is the lexicon, held to two standards:
   looking for rivals   loose: the thesaurus counts too, for parts and definitions. An
                        answer is safe only when no other charade explains the clue.
 
-Rivals by another mechanism are not looked for: "Like state analysis" (5) is the
-charade AS + SAY here, while verify() also accepts TASTE, an anagram of "state".
+Rivals by another mechanism are not looked for here: verify() asks every answer for
+a past clue linking its definition instead. "Like state analysis" (5) is the charade
+AS + SAY; TASTE, an anagram of "state", has no past clue for "Like" or "analysis".
 
 Not found: parts out of clue order ("A after B"), and parts needing a mechanism of
 their own (a reversed or beheaded synonym).
@@ -28,6 +29,7 @@ from cryptic_agent.models import (
     strip_accents,
 )
 from cryptic_agent.tools.dictionary import Dictionary
+from cryptic_agent.tools.wordplay import check_answer, matches_pattern
 
 MAX_WORDS = 6  # in a part or definition; 'well-known' counts as two
 MAX_LITERAL_LETTERS = 3  # "a", "on", "the" used as they are; longer ones are rarely literal
@@ -74,7 +76,7 @@ def is_link(word: str) -> bool:
 
 
 def _variants(text: str) -> set[str]:
-    text = text.strip(" ,.;:!?'\"")
+    text = text.strip(" ,.;:!?'\"‘’“”")
     return {text, text.removesuffix("'s").removesuffix("’s")}  # 's is often "is"
 
 
@@ -196,7 +198,11 @@ def find_charades(
     for hit in definition_hits(words, length, lexicon, exclude_urls, max_words=MAX_WORDS):
         answer = normalize_answer(hit.answer)
         if answer in found or not fits(dictionary, answer, enumeration, pattern):
-            continue
+            # A rival need only be as real as verify() asks: CAR PAL (3,3), word by word.
+            if strict or not check_answer(dictionary, answer, enumeration).valid:
+                continue
+            if pattern and not matches_pattern(answer, pattern):
+                continue
         if strict and answer not in accepted_answers(hit.text, lexicon, exclude_urls):
             continue
         at_start = hit.span.start == 0

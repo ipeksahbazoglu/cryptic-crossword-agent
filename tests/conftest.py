@@ -64,6 +64,7 @@ CLUES = [
     (12, "Dear animal (3)", "PET", "Dear", TIMES_2),
     (13, "Floor covering for driver's feet (3,3)", "CAR MAT", "Floor covering", TIMES_3),
     (14, "Favourite rug (3)", "MAT", "Favourite", TIMES_3),
+    (15, "Crime of a turncoat (7)", "TREASON", "Crime", TIMES_1),  # for the solver's tests
 ]
 CHARADES = [  # clue_rowid, charade, answer
     (1, "sailor", "AB"),
