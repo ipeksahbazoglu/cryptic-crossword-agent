@@ -9,9 +9,10 @@ from typing import Any
 
 import pytest
 
+from cryptic_agent.agent import charade
 from cryptic_agent.agent.assemble import solve_by_code
 from cryptic_agent.agent.charade import accepted_letters, charade_words, find_charades
-from cryptic_agent.agent.fastpass import fast_pass
+from cryptic_agent.agent.fastpass import DefinitionHit, Span, fast_pass
 from cryptic_agent.agent.verify import Status, verify
 from cryptic_agent.agent.worksheet import Worksheet
 from cryptic_agent.lexicon.store import Lexicon
@@ -265,3 +266,33 @@ def test_what_a_part_may_supply(lexicon: Lexicon) -> None:
 def test_an_excluded_puzzle_supplies_no_abbreviation(lexicon: Lexicon) -> None:
     assert "CAR" in accepted_letters("banger", lexicon, ())
     assert accepted_letters("banger", lexicon, (CARPET_PUZZLE,)) == set()
+
+
+def test_a_rival_may_be_two_words(lexicon: Lexicon) -> None:
+    # (3,3): CAR PAL is as good as CAR PET, though neither is stored whole.
+    words = Dictionary(["car", "pet"])
+    ws = sheet(*CAR_PET)
+
+    assert verify(ws, CLUE, "3,3", words, lexicon=lexicon).status == "confirmed"
+    words_and_rival = Dictionary(["car", "pet", "pal"])
+    assert verify(ws, CLUE, "3,3", words_and_rival, lexicon=lexicon).status == "pencilled"
+
+
+def test_a_quote_after_the_possessive_does_not_hide_a_rival(lexicon: Lexicon) -> None:
+    clue = "Vehicle ‘favourite’s’ floor covering"
+    ws = sheet(CAR_PET[0], step("favourite’s", "PET"))
+
+    assert by_verify(ws, clue, lexicon) == "confirmed"
+    assert by_verify(ws, clue, lexicon, WITH_RIVAL) == "pencilled"
+
+
+def test_the_first_parse_of_an_answer_is_kept(
+    lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = DefinitionHit("CARPET", "floor covering", Span(2, 4), "past clues (1)")
+    later = DefinitionHit("CARPET", "floor covering", Span(2, 4), "thesaurus")
+    monkeypatch.setattr(charade, "definition_hits", lambda *a, **k: iter([first, later]))
+
+    loose = find_charades(CLUE, "6", CARPET, lexicon, strict=False)
+
+    assert [c.definition.source for c in loose] == ["past clues (1)"]
