@@ -274,6 +274,88 @@ def _parse_arguments(arguments: str) -> dict[str, Any]:
 
 
 @dataclass
+class LocalClient:
+    """LLMClient for a local Ollama server (OpenAI-compatible /v1/chat/completions).
+
+    No quota, so no TokenBudget. Local replies can take a minute, hence the long timeout.
+    """
+
+    model: str = field(default_factory=config.local_model)
+    base_url: str = field(default_factory=config.local_base_url)
+    timeout: float = 300.0
+    http_client: httpx.Client | None = None
+    totals: UsageTotals = field(default_factory=UsageTotals)
+
+    def __post_init__(self) -> None:
+        self._http = self.http_client or httpx.Client(timeout=self.timeout)
+
+    def complete(
+        self,
+        messages: Sequence[Message],
+        *,
+        tools: Sequence[Mapping[str, Any]] | None = None,
+        json_schema: Mapping[str, Any] | None = None,
+        max_tokens: int = 4096,
+        effort: Effort | None = None,
+    ) -> Completion:
+        # `effort` is ignored: Ollama's reasoning switch differs per model.
+        body: dict[str, Any] = {
+            "model": self.model,
+            "messages": list(messages),
+            "max_tokens": max_tokens,
+        }
+        if tools:
+            body["tools"] = list(tools)
+        if json_schema is not None:
+            body["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "response", "strict": True, "schema": dict(json_schema)},
+            }
+        try:
+            response = self._http.post(f"{self.base_url.rstrip('/')}/chat/completions", json=body)
+        except httpx.ConnectError as exc:
+            raise LLMError(
+                f"cannot reach Ollama at {self.base_url}: start Ollama with infra/ollama-serve.sh"
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise LLMError(f"{type(exc).__name__}: {exc}") from exc
+        if response.status_code != 200:
+            raise LLMError(f"Ollama returned {response.status_code}: {response.text[:300]}")
+        data = response.json()
+
+        choice = data["choices"][0]
+        message = choice["message"]
+        raw_usage = data.get("usage") or {}
+        usage = Usage(
+            prompt_tokens=raw_usage.get("prompt_tokens", 0),
+            completion_tokens=raw_usage.get("completion_tokens", 0),
+            reasoning_tokens=(raw_usage.get("completion_tokens_details") or {}).get(
+                "reasoning_tokens", 0
+            ),
+        )
+        self.totals.add(usage)
+        tool_calls = []
+        for call in message.get("tool_calls") or []:
+            arguments = _parse_arguments(call["function"]["arguments"])
+            if "_raw" in arguments:
+                raise InvalidToolCallError(f"malformed arguments for {call['function']['name']}")
+            tool_calls.append(ToolCall(call["id"], call["function"]["name"], arguments))
+        content = message.get("content") or ""
+        if json_schema is not None and not tool_calls:
+            try:
+                json.loads(content)
+            except json.JSONDecodeError as exc:
+                raise StructuredOutputError(f"reply is not valid JSON: {content[:200]!r}") from exc
+        return Completion(
+            content=content,
+            tool_calls=tool_calls,
+            finish_reason=choice.get("finish_reason") or "",
+            usage=usage,
+            reasoning=message.get("reasoning") or message.get("reasoning_content") or "",
+        )
+
+
+@dataclass
 class ScriptedLLM:
     """A fake LLMClient for tests: returns prepared completions in order, records requests.
 

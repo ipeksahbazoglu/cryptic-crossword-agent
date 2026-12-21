@@ -1,0 +1,29 @@
+# Postgres for later features. Nothing uses it yet: no tables, no migrations.
+# Run with OrbStack or Docker: `docker compose up -d` (needs POSTGRES_PASSWORD in .env).
+#
+# Pinned by digest (multi-arch index of postgres:18, checked with
+# `docker buildx imagetools inspect postgres:18` on 2026-12-21). Never use a floating tag.
+name: cryptic-agent
+
+services:
+  postgres:
+    image: postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cryptic
+      POSTGRES_DB: cryptic
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set, add it to .env}
+    volumes:
+      # Postgres 18 images keep data under /var/lib/postgresql/18/docker; mount the parent.
+      - pgdata:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cryptic -d cryptic"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+volumes:
+  pgdata:

@@ -12,6 +12,12 @@ from pathlib import Path
 # and supports tool calls and strict JSON-schema output.
 MODEL = "openai/gpt-oss-120b"
 
+# Local model served by Ollama (infra/ollama-serve.sh); override with the env vars below.
+LOCAL_MODEL = "qwen3.5:4b-q4_K_M"
+LOCAL_BASE_URL = "http://127.0.0.1:11434/v1"
+LOCAL_MODEL_ENV_VAR = "CRYPTIC_AGENT_LOCAL_MODEL"
+LOCAL_BASE_URL_ENV_VAR = "CRYPTIC_AGENT_LOCAL_BASE_URL"
+
 DATA_DIR_ENV_VAR = "CRYPTIC_AGENT_DATA_DIR"
 API_KEY_ENV_VAR = "GROQ_API_KEY"
 
@@ -48,3 +54,11 @@ def get_api_key() -> str:
             "(see .env.example)."
         )
     return key
+
+
+def local_model() -> str:
+    return os.environ.get(LOCAL_MODEL_ENV_VAR, LOCAL_MODEL)
+
+
+def local_base_url() -> str:
+    return os.environ.get(LOCAL_BASE_URL_ENV_VAR, LOCAL_BASE_URL)

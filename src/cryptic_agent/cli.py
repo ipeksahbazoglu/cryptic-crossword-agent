@@ -35,7 +35,7 @@ from cryptic_agent.lexicon.build import build_lexicon
 from cryptic_agent.lexicon.sources import CRYPTICS, MOBY, SOURCES, ChecksumMismatchError, fetch
 from cryptic_agent.lexicon.store import Lexicon, LexiconNotFoundError
 from cryptic_agent.lexicon.store import default_path as lexicon_path
-from cryptic_agent.llm.client import GroqClient, RateLimitedError
+from cryptic_agent.llm.client import GroqClient, LocalClient, RateLimitedError
 from cryptic_agent.mcp_server import serve
 from cryptic_agent.scraper.client import MAX_PER_PAGE, CategoryNotFoundError, WordPressClient
 from cryptic_agent.scraper.scrape import output_path, scrape_category
@@ -96,13 +96,17 @@ def _print_step(step: Step) -> None:
         print(f"  tool: {step.tool}({args})\n        -> {textwrap.shorten(step.result, 200)}")
 
 
+def _make_llm(args: argparse.Namespace) -> GroqClient | LocalClient:
+    return LocalClient() if args.provider == "local" else GroqClient()
+
+
 def _solve(args: argparse.Namespace) -> int:
     try:
         toolbox = Toolbox(Dictionary.load(), Lexicon())
     except (LexiconNotFoundError, DictionaryNotFoundError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    llm = GroqClient()
+    llm = _make_llm(args)
     solver = Solver(
         llm,
         toolbox,
@@ -154,6 +158,7 @@ def _run_name(args: argparse.Namespace) -> str:
         or f"{args.category.replace('/', '_')}-n{args.n}-seed{args.seed}-{args.strategy}"
         + (f"-reveal{args.reveal_every}" if args.reveal_every else "")
         + ("-nofastpass" if args.no_fast_pass else "")
+        + ("-local" if args.provider == "local" else "")
     )
 
 
@@ -180,7 +185,7 @@ def _evaluate(args: argparse.Namespace) -> int:
         except (LexiconNotFoundError, DictionaryNotFoundError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-        llm = GroqClient()
+        llm = _make_llm(args)
 
         def progress(row: ResultRow, i: int, total: int) -> None:
             mark = "right" if row.right else "WRONG"
@@ -273,6 +278,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="tiered",
         help="tiered: code, then one call, then the agent (default). agent: always the agent.",
     )
+    solve.add_argument(
+        "--provider",
+        choices=["groq", "local"],
+        default="groq",
+        help="groq: the hosted model (default). local: Ollama (see infra/ollama-serve.sh).",
+    )
     solve.set_defaults(handler=_solve)
 
     mcp = subparsers.add_parser(
@@ -314,6 +325,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["tiered", "agent"],
         default="tiered",
         help="tiered: code, then one call, then the agent (default). agent: always the agent.",
+    )
+    evaluate.add_argument(
+        "--provider",
+        choices=["groq", "local"],
+        default="groq",
+        help="groq: the hosted model (default). local: Ollama (see infra/ollama-serve.sh).",
     )
     evaluate.set_defaults(handler=_evaluate)
 
