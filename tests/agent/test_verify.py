@@ -1,12 +1,14 @@
 """When is an answer allowed to be CONFIRMED? These tests pin the rules down."""
 
-from typing import Any
+from collections.abc import Collection
+from typing import Any, cast
 
 import pytest
 
 from cryptic_agent.agent.verify import Verdict, verify
 from cryptic_agent.agent.worksheet import Worksheet
-from cryptic_agent.lexicon.store import Lexicon
+from cryptic_agent.lexicon.store import Evidence, Lexicon
+from cryptic_agent.models import normalize_phrase
 from cryptic_agent.tools.dictionary import Dictionary
 from cryptic_agent.tools.wordplay import matches_pattern
 
@@ -353,6 +355,26 @@ def test_matches_pattern(answer: str, pattern: str, fits: bool) -> None:
 
 # --- deletions, and steps that work on an earlier step's letters ---------------------
 
+
+class Thesaurus:
+    """Stands in for the lexicon: links each definition to answers, nothing else."""
+
+    def __init__(self, **links: str) -> None:
+        self.links = {normalize_phrase(k.replace("_", " ")): v for k, v in links.items()}
+
+    def definition_answers(
+        self, phrase: str, *, length: int | None = None, exclude_urls: Collection[str] = ()
+    ) -> list[Evidence]:
+        return []
+
+    def synonyms(self, phrase: str, *, length: int | None = None) -> list[str]:
+        return [self.links[p]] if (p := normalize_phrase(phrase)) in self.links else []
+
+
+def means(**links: str) -> Lexicon:
+    return cast(Lexicon, Thesaurus(**links))
+
+
 SUBTRACTIVE = "Trade documentaries with aim to leave without a partner"
 WITH_UNESCORTED = Dictionary(["unescorted", "rain"])
 
@@ -390,10 +412,50 @@ def step_results(verdict: Verdict) -> list[bool | None]:
 
 
 def test_a_subtractive_anagram_is_confirmed_step_by_step() -> None:
-    verdict = verify(subtractive(), SUBTRACTIVE, "10", WITH_UNESCORTED)
+    lexicon = means(without_a_partner="UNESCORTED")
+
+    verdict = verify(subtractive(), SUBTRACTIVE, "10", WITH_UNESCORTED, lexicon=lexicon)
 
     assert verdict.status == "confirmed"
     assert step_results(verdict) == [True, True]  # DOCUENTRES needs no clue words of its own
+
+
+@pytest.mark.parametrize(
+    ("clue", "answer", "definition", "steps", "links"),
+    [
+        (
+            "Pet leaving carpet makes tree",
+            "CAR",
+            "tree",
+            [{"mechanism": "deletion", "indicator": "leaving", "fodder": "carpet pet",
+              "produces": "CAR", "explanation": ""}],
+            ["makes"],
+        ),
+        (
+            "Heart cut for planet",
+            "HEAR",
+            "planet",
+            [{"mechanism": "deletion", "indicator": "cut", "fodder": "heart",
+              "produces": "HEAR", "explanation": ""}],
+            ["for"],
+        ),
+    ],
+)  # fmt: skip
+def test_a_deletion_proves_letters_not_the_definition(
+    clue: str, answer: str, definition: str, steps: list[dict[str, Any]], links: list[str]
+) -> None:
+    # The only real word the letters make, but "tree" isn't CAR and "planet" isn't HEAR.
+    sheet = worksheet(
+        answer=answer,
+        definitions=[{"text": definition, "position": "end"}],
+        wordplay=steps,
+        link_words=links,
+    )
+
+    verdict = verify(sheet, clue, str(len(answer)), Dictionary([answer]), lexicon=means())
+
+    assert step_results(verdict) == [True]
+    assert verdict.status == "pencilled"
 
 
 def test_a_subtractive_anagram_with_another_real_answer_needs_the_definition() -> None:
@@ -445,7 +507,9 @@ def headless(fodder: str, produces: str) -> Worksheet:
 def test_a_headless_word_is_confirmed() -> None:
     clue = "Brain headless getting wet weather"
 
-    verdict = verify(headless("Brain", "RAIN"), clue, "4", WITH_UNESCORTED)
+    lexicon = means(wet_weather="RAIN")
+
+    verdict = verify(headless("Brain", "RAIN"), clue, "4", WITH_UNESCORTED, lexicon=lexicon)
 
     assert verdict.status == "confirmed"
 
@@ -601,8 +665,9 @@ def test_another_way_to_delete_is_a_rival(
     steps: list[dict[str, Any]], clue: str, rival: str
 ) -> None:
     answer = steps[-1]["produces"]
+    lexicon = means(shellfish=answer)
 
-    assert check_parse(clue, answer, "shellfish", steps).status == "confirmed"
+    assert check_parse(clue, answer, "shellfish", steps, lexicon=lexicon).status == "confirmed"
     verdict = check_parse(clue, answer, "shellfish", steps, rival)
 
     assert verdict.status == "pencilled"
@@ -632,6 +697,19 @@ def test_a_deletion_beside_another_piece_needs_the_definition() -> None:
     verdict = check_parse("Clamp clipped first seen shellfish", "CLAMS", "shellfish", steps)
 
     assert all(step_results(verdict))
+    assert verdict.status == "pencilled"
+
+
+@pytest.mark.parametrize("mechanism", ["hidden_word", "deletion", "reversal", "anagram"])
+def test_a_chained_step_must_change_the_letters(mechanism: str) -> None:
+    steps = [BEHEAD, step(mechanism, "inside", "RAIN", "RAIN")]
+    lexicon = means(wet_weather="RAIN")
+
+    verdict = check_parse(
+        "Brain headless inside wet weather", "RAIN", "wet weather", steps, lexicon=lexicon
+    )
+
+    assert step_results(verdict)[1] is not True  # False, or unchecked where nothing fits
     assert verdict.status == "pencilled"
 
 

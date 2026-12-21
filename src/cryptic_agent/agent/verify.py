@@ -13,7 +13,7 @@ The model's own confidence is never enough. An answer is CONFIRMED only when:
     around them, and the clue explains no other answer as a charade, even on loose
     evidence (rivals by another mechanism are not looked for),
   - if code checked a deletion, or any step works on an earlier step's letters: every
-    step is checked, and with several pieces the lexicon links the definition too,
+    step is checked, and the lexicon links the definition to the answer,
   - and the model itself is not unsure.
 Otherwise it is PENCILLED (fits, but not proven) or UNSURE (doesn't even fit).
 
@@ -371,8 +371,10 @@ def verify(
             if not step_checks[j].passed or steps[j].mechanism == "anagram":
                 detail = f"{check.detail}, but builds on letters code can't be sure of"
                 check = check.model_copy(update={"passed": None, "detail": detail})
-            elif s.mechanism == "anagram" and normalize_answer(s.produces) in fodders[i]:
-                check = check.model_copy(update={"passed": False, "detail": "nothing rearranged"})
+            elif normalize_answer(s.produces) == s.fodder or (
+                s.mechanism == "anagram" and normalize_answer(s.produces) in fodders[i]
+            ):
+                check = check.model_copy(update={"passed": False, "detail": "changes nothing"})
         step_checks.append(check)
     checks.extend(step_checks)
 
@@ -460,8 +462,8 @@ def verify(
                 detail="; ".join(problems) or "every part supported, no rival charade",
             )
         )
-    # Other words are only looked for one piece at a time, so several pieces need it too.
-    if others or charade or (inferred and len(final) > 1):
+    # A deletion or chain proves letters, not meaning: "Heart cut for planet" is HEAR.
+    if others or charade or inferred:
         supported = lexicon is not None and any(
             answer in accepted_answers(d.text, lexicon, exclude_urls)
             if charade
