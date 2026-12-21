@@ -134,3 +134,20 @@ def test_eval_runs_with_different_settings_get_different_files() -> None:
 
     assert len(names) == 6  # no two runs share a results file
     assert name("--name", "mine", "--no-fast-pass") == "mine"
+
+
+def test_provider_defaults_to_groq_and_accepts_local() -> None:
+    parser = cli.build_parser()
+    for command in (["solve", "--clue", "c", "--enumeration", "3"], ["eval"]):
+        assert parser.parse_args(command).provider == "groq"
+        assert parser.parse_args([*command, "--provider", "local"]).provider == "local"
+    with pytest.raises(SystemExit):
+        parser.parse_args(["eval", "--provider", "other"])
+
+
+def test_local_provider_gets_its_own_results_file() -> None:
+    parser = cli.build_parser()
+    groq, local = (
+        cli._run_name(parser.parse_args(["eval", *f])) for f in ([], ["--provider", "local"])
+    )
+    assert groq != local

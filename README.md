@@ -72,6 +72,25 @@ uv run cryptic-agent eval --n 30 --seed 42 --since 2023-01-01
 Three notebooks in `demos/` walk through it (run `uv sync --group demo` first):
 the data, the agent solving clues step by step, and where the tokens go.
 
+## Local model and Postgres
+
+Optional: nothing else needs them, and Groq stays the default.
+
+```bash
+brew install ollama                      # and OrbStack (https://orbstack.dev) for Postgres
+infra/ollama-serve.sh                    # start the server with 8 GB-friendly settings (leave it running)
+ollama pull qwen3.5:4b-q4_K_M            # 3.3 GB, once
+uv run cryptic-agent solve --clue "Senator arranged crime" --enumeration 7 --provider local
+
+echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)" >> .env
+docker compose up -d                     # Postgres 18 on 127.0.0.1:5432; no tables yet
+```
+
+`--provider local` also works for `eval`. The server in `infra/ollama-serve.sh` listens on
+`127.0.0.1:11434`, and other projects on the same machine can share it (it refuses to start
+if one is already running). Override the model or URL with `CRYPTIC_AGENT_LOCAL_MODEL` and
+`CRYPTIC_AGENT_LOCAL_BASE_URL`.
+
 ## Use it from Claude (MCP)
 
 `cryptic-agent mcp` serves the solver's tools over the
