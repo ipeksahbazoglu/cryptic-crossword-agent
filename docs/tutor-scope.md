@@ -62,6 +62,13 @@ calling tools to test ideas. The session ends with a recap of the full parse.
 - Memory: when a clue shares a technique, indicator, definition or part with one the user has
   seen, the LLM is given that earlier clue and can mention it. Exact matches, no embeddings.
 
+- Chats: messages and events are deleted 3 months after the session was last used. The session
+  itself stays (clue, result, hints used, wrong guesses), because memory and the counts need it.
+- Practice: never a clue the user solved. One they revealed or left can return after 2 weeks.
+- Struggles are counted by code, not judged by the LLM: for each technique, how many clues were
+  played, solved without help, needed the indicator, and were revealed. Shown as a share of the
+  clues played, and only after 5 clues of that technique. Practice leans towards the weakest.
+
 ## Solver (done)
 
 PRs #23, #24, #25, #27 and #28. Tier 0, right / wrong: 446 / 0 (seen) and 513 / 0 (held out).
