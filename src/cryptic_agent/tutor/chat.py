@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from pydantic import BaseModel, ConfigDict
+
 from cryptic_agent.agent.charade import LINK_WORDS
 from cryptic_agent.agent.solver import MAX_RESULT_CHARS, Solver, Step
 from cryptic_agent.agent.tools import Tool, Toolbox
@@ -51,6 +53,7 @@ from cryptic_agent.tutor import prompts
 from cryptic_agent.tutor.highlight import Part, highlights
 from cryptic_agent.tutor.leaks import leaks, mentions
 from cryptic_agent.tutor.practice import practice_clues
+from cryptic_agent.tutor.store import Event, Kind, MadeBy, Parse, Record, Store, StoreError
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +101,7 @@ SHOWS: dict[Action, tuple[Part, ...]] = {  # what each option highlights in the 
     "technique": ("indicator",),
     "blocks": ("fodder",),
 }
+HINTS: tuple[Action, ...] = (*SHOWS, "letter")  # counted while the answer isn't out
 NO_LETTERS = ("double_definition", "cryptic_definition")  # no fodder, no indicator
 
 # Shown while the user waits. Never the letters or words being tested.
@@ -133,6 +137,10 @@ UNLOCKED = "That parse is proven: every step checks out. You can now ask about a
 OUT_OF_QUOTA = (
     "I've used up my allowance with the AI service for now. Your clue and our chat are safe: "
     "try again in a few minutes, or tomorrow if it was today's allowance."
+)
+NOTHING_LEFT = (
+    "You've tried every practice clue I have for now. Any you didn't solve will come back two "
+    "weeks after you last saw it. Meanwhile, bring me a clue of your own."
 )
 TROUBLE = "Something went wrong while I was thinking. Nothing is lost: please try that again."
 # Whatever the answer is, one of these doesn't contain it (PART is in the first).
@@ -171,7 +179,7 @@ class Session:
     clue: str
     enumeration: str
     pattern: str | None = None  # crossing letters, '?' for unknown, one per letter
-    practice: int | None = None  # position in practice_clues()
+    practice: int | None = None  # which practice clue: its place in the list, or its id
     worksheet: Worksheet | None = None  # proven if `known`, else the best rough parse
     verdict: Verdict | None = None
     known: bool = False
@@ -188,6 +196,11 @@ class Session:
     solver_answer: str = ""  # what the solver found by itself
     last_used: float = field(default_factory=time.monotonic)
     history: list[Message] = field(default_factory=list)
+    made_by: MadeBy = "solver"  # who the parse came from
+    revealed: bool = False  # finished because they were shown the answer
+    hints: list[str] = field(default_factory=list)  # options used before the answer was out
+    wrong_guesses: int = 0
+    cost: int | None = None  # tokens of this turn's reply
     progress: str = ""
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -277,6 +290,62 @@ class Session:
         }
 
 
+class Snapshot(BaseModel):
+    """What is saved of a Session so that it can carry on after a restart."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    clue: str
+    enumeration: str
+    pattern: str | None
+    practice: int | None
+    worksheet: Worksheet | None
+    verdict: Verdict | None
+    known: bool
+    started: bool
+    thoughts_given: bool
+    finished: bool
+    recapped: bool
+    given: set[int]
+    shown: set[Part]
+    said: list[str]
+    replies: list[str]
+    offered: set[str]
+    tried: set[str]
+    solver_answer: str
+    history: list[Message]
+    made_by: MadeBy
+    revealed: bool
+    hints: list[str]
+    wrong_guesses: int
+
+
+def _record(session: Session) -> Record:
+    state = "playing"
+    if session.finished:
+        state = "revealed" if session.revealed else "solved"
+    parse = None
+    if session.worksheet:
+        unsure = session.verdict is not None and session.verdict.status == "unsure"
+        parse = Parse(
+            worksheet=session.worksheet,
+            made_by=session.made_by,
+            status="known" if session.known else "unsure" if unsure else "pencilled",
+        )
+    return Record(
+        id=session.id,
+        clue=session.clue,
+        enumeration=session.enumeration,
+        answer=session.answer if session.known else None,
+        mode="own clue" if session.practice is None else "practice",
+        state=state,
+        hints_used=session.hints,
+        wrong_guesses=session.wrong_guesses,
+        parse=parse,
+        snapshot=Snapshot.model_validate(session).model_dump(mode="json"),
+    )
+
+
 @dataclass
 class Tutor:
     llm: LLMClient
@@ -285,21 +354,43 @@ class Tutor:
     exclude_urls: Collection[str] = ()  # hides puzzles from every lookup, for evaluation
     sessions: dict[str, Session] = field(default_factory=dict)
     adding: threading.Lock = field(default_factory=threading.Lock)
+    store: Store | None = None  # None: sessions live in memory only
+    warning: str = ""  # why nothing is being saved, for the page
 
     # --- starting a clue ---
 
     def practice(self, seen: Collection[int] = ()) -> Session:
-        """The first built-in clue not in `seen`; when all are, start again."""
+        """With a database, the clue it picks (InvalidInputError: none left for now).
+        Without, the first built-in clue not in `seen`; when all are, start again."""
+        if self.store:
+            try:
+                pick = self.store.next_practice()
+            except StoreError as exc:
+                logger.warning("couldn't choose from the database: %s", exc)
+            else:
+                if pick is None:
+                    raise InvalidInputError(NOTHING_LEFT)
+                return self._new(
+                    Session(
+                        pick.clue,
+                        pick.enumeration,
+                        practice=pick.clue_id,
+                        worksheet=pick.worksheet,
+                        known=True,
+                        made_by=pick.made_by,
+                    )
+                )
         clues = practice_clues()
         number = next((i for i in range(len(clues)) if i not in seen), 0)
         chosen = clues[number]
-        return self._add(
+        return self._new(
             Session(
                 chosen.clue,
                 chosen.enumeration,
                 practice=number,
                 worksheet=chosen.worksheet,
                 known=True,
+                made_by="builtin",
             )
         )
 
@@ -322,7 +413,23 @@ class Tutor:
             raise InvalidInputError(
                 f"The known letters should fill {total} places, with ? for a gap."
             )
-        return self._add(Session(clue, enumeration, slots or None))
+        return self._new(Session(clue, enumeration, slots or None))
+
+    def find(self, session_id: str) -> Session | None:
+        """An open session, or a saved one brought back. StoreError: can't look."""
+        session = self.sessions.get(session_id)
+        if session or not self.store:
+            return session
+        saved = self.store.load(session_id)
+        if saved is None:
+            return None
+        return self._add(Session(id=session_id, **dict(Snapshot.model_validate(saved))))
+
+    def _new(self, session: Session) -> Session:
+        self._add(session)
+        if self.store:
+            self.store.start(_record(session))
+        return session
 
     def _add(self, session: Session) -> Session:
         with self.adding:
@@ -331,8 +438,7 @@ class Tutor:
                 if not idle:
                     break
                 self.sessions.pop(min(idle, key=lambda s: s.last_used).id, None)
-            self.sessions[session.id] = session
-        return session
+            return self.sessions.setdefault(session.id, session)  # two loads: one wins
 
     # --- one turn ---
 
@@ -341,6 +447,8 @@ class Tutor:
         `session.lock`. InvalidInputError: that action isn't available now."""
         text = text.strip()
         session.last_used = time.monotonic()
+        session.cost = None
+        typed = text
         if action == "message":
             action, text = _understand(session, text)
         if action in ("message", "guess"):
@@ -353,6 +461,8 @@ class Tutor:
         elif action not in session.options():
             raise InvalidInputError("That isn't available for this clue right now.")
 
+        if self.store:
+            self.store.save(_record(session), _asked(action, text, typed))
         messages: list[Shown] = []
         was_known = session.known
         session.progress = SOLVING if action == "start" else THINKING
@@ -372,6 +482,16 @@ class Tutor:
             messages.append(Shown("notice", UNLOCKED))
             if session.answer in session.offered:
                 session.finish()
+        if self.store:
+            replies = [
+                Event(
+                    "message",
+                    {"from": m.kind, "text": m.text, "tentative": m.tentative},
+                    session.cost if m.kind == "tutor" else None,
+                )
+                for m in messages
+            ]
+            self.store.save(_record(session), replies)
         return messages
 
     def _act(
@@ -389,6 +509,10 @@ class Tutor:
             tutor(said, prompts.recap(session.answer, known=session.known))
             session.recapped = True
 
+        if action in HINTS and not session.finished and action not in session.hints:
+            session.hints.append(action)
+        if action in ("reveal", "best_guess"):
+            session.revealed = True
         if action == "start":
             messages.append(self._start(session, toolbox))
         elif action == "reveal":
@@ -438,6 +562,8 @@ class Tutor:
 
             def progress(step: Step) -> None:
                 session.progress = PROGRESS.get(step.tool, SOLVING)
+                if step.kind == "tool":
+                    self._log_tool(session, step.tool, step.arguments, step.result)
 
             solved = Solver(self.llm, toolbox, on_step=progress).solve(
                 session.clue, session.enumeration, pattern=session.pattern
@@ -510,6 +636,7 @@ class Tutor:
                 logger.warning("the second wording gave it away too: showing the fallback")
                 text = FALLBACKS[1] if session.gives_away(FALLBACKS[0]) else FALLBACKS[0]
         session.replies.append(text)
+        session.cost = tokens
         logger.info("turn: %d tokens, %.1fs", tokens, time.monotonic() - began)
         session.history += [
             {"role": "user", "content": said[:MAX_HISTORY_CHARS]},
@@ -537,10 +664,18 @@ class Tutor:
             for call in reply.tool_calls:
                 session.progress = PROGRESS.get(call.name, THINKING)
                 result = toolbox.run(call.name, call.arguments)[:MAX_RESULT_CHARS]
+                self._log_tool(session, call.name, call.arguments, result)
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
             session.progress = THINKING
         messages.append({"role": "system", "content": prompts.IN_WORDS})
         return ""
+
+    def _log_tool(
+        self, session: Session, tool: str, arguments: dict[str, Any], result: str
+    ) -> None:
+        if self.store:
+            payload = {"tool": tool, "arguments": arguments, "result": result[:MAX_RESULT_CHARS]}
+            self.store.log(session.id, Event("tool", payload))
 
     def _add_verify(self, session: Session, toolbox: Toolbox) -> None:
         """Give the model `verify` for this clue. A confirmed parse becomes the known one."""
@@ -560,12 +695,14 @@ class Tutor:
             confirmed = verdict.status == "confirmed"
             if confirmed and not session.known:
                 if verdict.answer != session.answer:  # what they were shown was another one
-                    session.finished = session.recapped = False
+                    session.finished = session.recapped = session.revealed = False
                     session.shown.clear()
                 session.worksheet, session.verdict, session.known = sheet, verdict, True
+                session.made_by = "tutor"
             elif verdict.status == "pencilled" and session.worksheet is None:
                 # The solver found nothing: now there is a best guess the user can ask for.
                 session.worksheet, session.verdict = sheet, verdict
+                session.made_by = "tutor"
             result: dict[str, Any] = {
                 "status": verdict.status,
                 "problems": [f"{c.name}: {c.detail}" for c in verdict.checks if not c.passed],
@@ -579,6 +716,22 @@ class Tutor:
         toolbox.tools["verify_parse"] = Tool(
             "verify_parse", prompts.VERIFY_PARSE, WORKSHEET_SCHEMA, verify_parse
         )
+
+
+def _asked(action: Action, text: str, typed: str) -> list[Event]:
+    """What the user did, as their side of the chat showed it."""
+    if action == "start":
+        return []
+    kind: Kind = "tap"
+    shown = LABELS.get(action, "")
+    if action in ("reveal", "best_guess"):
+        kind = "reveal"
+    elif action == "guess":
+        kind, shown = "guess", f"My answer: {text.upper()}"
+    if typed and action != "guess":  # typed words, even when they only meant a button
+        shown = typed
+        kind = "message" if action == "message" else kind
+    return [Event(kind, {"from": "user", "text": shown, "action": action})]
 
 
 def _understand(session: Session, text: str) -> tuple[Action, str]:
@@ -601,6 +754,8 @@ def _judge(session: Session, guess: str) -> tuple[prompts.Outcome, str]:
     Returns the outcome and what to tell the user as a fact, if anything is certain."""
     session.offered.add(guess)
     size = len(session.cells())
+    if len(guess) != size or (session.known and guess != session.answer):
+        session.wrong_guesses += 1
     if len(guess) != size:
         return "wrong length", f"That has {len(guess)} letters, and the answer has {size}."
     if guess == session.answer:

@@ -53,6 +53,17 @@ uv run cryptic-agent ingest    # download the word list and build the lexicon (~
 echo "GROQ_API_KEY=gsk_..." > .env   # a free key from https://console.groq.com/keys
 ```
 
+To have the tutor remember your chats, install Postgres 18 and set up its database once:
+
+```bash
+brew install postgresql@18 && brew services start postgresql@18
+"$(brew --prefix postgresql@18)/bin/createdb" cryptic_tutor
+uv run cryptic-agent db migrate   # safe to rerun; do so after updating
+```
+
+`CRYPTIC_AGENT_DATABASE_URL` points it elsewhere (default: `postgresql:///cryptic_tutor`). The
+database tests make and drop their own `cryptic_tutor_test`, and skip if no server is running.
+
 ## Use
 
 ```bash
@@ -86,8 +97,13 @@ question or a theory at any time.
 
 The AI model does the reasoning and the talking, and calls the same tools as the solver to
 test ideas. Code checks each reply for the answer before you see it, so it isn't given away
-early. It needs the lexicon and a Groq key; a reply costs roughly 700 to 8,000 tokens. Chats
-are kept in memory only.
+early. It needs the lexicon and a Groq key; a reply costs roughly 700 to 8,000 tokens.
+
+With the database set up, chats are saved: reloading the page or restarting the server carries
+on where you were, practice offers clues you haven't played (ones you didn't solve return after
+two weeks), and "Your progress" counts which kinds of wordplay needed help. Messages are deleted
+3 months after a clue was last used (`cryptic-agent db prune`, also run when the chat starts);
+the results are kept. Without a database the chat still works, in memory only.
 
 ## Use it from Claude (MCP)
 

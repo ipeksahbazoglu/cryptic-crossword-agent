@@ -81,7 +81,8 @@ measured: tiers 1 and 2 under these rules.
    server, sessions in memory, a few invented practice clues.
 2. Tutor eval: scripted conversations scored for leaks, false certainty and usefulness.
 3. Explanations to parses by LLM, with a measured sample.
-4. Postgres, weekly update, practice pool, saved sessions.
+4. Postgres, weekly update, practice pool, saved sessions. Built so far: the database, saved
+   sessions, practice choice from the built-in clues, struggle counts and pruning.
 5. Richer visuals: animated anagrams and building blocks.
 6. Memory.
 7. The tutor as MCP tools.

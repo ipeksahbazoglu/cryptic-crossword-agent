@@ -4,6 +4,20 @@
 const $ = (id) => document.getElementById(id);
 const PARTS = { definition: "Definition", indicator: "Indicator", fodder: "Fodder" };
 const SEEN = "seen-practice-clues"; // for this browser tab only
+const OPEN = "open-session"; // to carry on after a reload, when chats are saved
+const TECHNIQUES = {
+  anagram: "Anagrams",
+  charade: "Charades",
+  hidden_word: "Hidden words",
+  reversal: "Reversals",
+  homophone: "Soundalikes",
+  container: "Containers",
+  deletion: "Deletions",
+  acrostic: "First letters",
+  alternation: "Alternate letters",
+  double_definition: "Double definitions",
+  cryptic_definition: "Cryptic definitions",
+};
 const POLL_MS = 800;
 const SLOW_MS = 20000;
 
@@ -24,7 +38,9 @@ async function api(path, body) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const known = typeof data.detail === "string";
-    throw new Error(known ? data.detail : "Something went wrong. Please try that again.");
+    const error = new Error(known ? data.detail : "Something went wrong. Please try that again.");
+    error.status = response.status;
+    throw error;
   }
   return data;
 }
@@ -168,13 +184,21 @@ async function turn(action, text = "", shown = text) {
   return done;
 }
 
-async function open(started) {
-  state = await started;
-  $("welcome").hidden = true;
-  $("session").hidden = false;
+function show(id) {
+  for (const view of ["welcome", "session", "stats"]) $(view).hidden = view !== id;
+}
+
+function enter(next) {
+  state = next;
+  localStorage.setItem(OPEN, state.id);
+  show("session");
   $("chat").replaceChildren();
   $("boxes").replaceChildren();
   draw();
+}
+
+async function open(started) {
+  enter(await started);
   $("options").replaceChildren(); // nothing to ask about until it has started
   if (!(await turn("start"))) draw(); // the server didn't answer: show "Try again"
 }
@@ -196,15 +220,80 @@ async function startPractice() {
 
 function showWelcome() {
   if (busy) return;
-  $("session").hidden = true;
-  $("welcome").hidden = false;
+  show("welcome");
   $("start-error").textContent = "";
+}
+
+async function resume() {
+  const id = localStorage.getItem(OPEN);
+  if (!id) return;
+  setBusy(true); // nothing else may start while the last clue is being fetched
+  try {
+    const saved = await api(`/api/sessions/${encodeURIComponent(id)}`);
+    enter(saved.state);
+    for (const message of saved.messages) addMessage({ ...message, kind: message.from });
+  } catch (error) {
+    if (error.status === 404) localStorage.removeItem(OPEN);
+    else $("start-error").textContent = error.message;
+  }
+  setBusy(false);
+}
+
+// --- progress ---
+
+function technique({ technique: name, played, alone, needed, revealed, shares }) {
+  const card = element("div", "box");
+  card.append(element("h3", "", TECHNIQUES[name] || name));
+  const clues = `${played} ${played === 1 ? "clue" : "clues"} played`;
+  card.append(element("p", "", shares ? clues : `${clues}. Shares show after 5.`));
+  const rows = [
+    ["Solved without help", alone, "good"],
+    ["Needed the indicator", needed, "hard"],
+    ["Revealed", revealed, ""],
+  ];
+  for (const [label, count, tone] of rows) {
+    const row = element("div", `stat ${tone}`);
+    const share = shares ? ` (${Math.round((100 * count) / played)}%)` : "";
+    row.append(element("span", "", `${label}: ${count} of ${played}${share}`));
+    if (shares) {
+      const bar = element("div", "bar");
+      bar.setAttribute("aria-hidden", "true"); // the words above say it
+      bar.append(element("i"));
+      bar.firstChild.style.width = `${(100 * count) / played}%`;
+      row.append(bar);
+    }
+    card.append(row);
+  }
+  return card;
+}
+
+async function showStats() {
+  if (busy) return;
+  show("stats");
+  $("back").hidden = !state;
+  const list = $("stats-list");
+  list.replaceChildren();
+  $("stats-title").focus();
+  try {
+    const { saved, techniques } = await api("/api/progress");
+    if (!saved) {
+      list.append(element("p", "", "Nothing is being saved at the moment, so there's nothing to count."));
+    } else if (!techniques.length) {
+      list.append(element("p", "", "Nothing here yet. Play a clue and it will start to fill up."));
+    } else {
+      list.append(...techniques.map(technique));
+    }
+  } catch (error) {
+    list.append(element("p", "", error.message));
+  }
 }
 
 // --- events ---
 
 $("start-practice").addEventListener("click", startPractice);
 $("new-practice").addEventListener("click", startPractice);
+$("show-stats").addEventListener("click", showStats);
+$("back").addEventListener("click", () => show("session"));
 $("new-own").addEventListener("click", () => {
   showWelcome();
   $("own-clue").focus();
@@ -273,3 +362,11 @@ $("boxes").addEventListener("keydown", (event) => {
 });
 
 $("boxes").addEventListener("focusin", ({ target }) => target.select());
+
+api("/api/info")
+  .then(({ warning }) => {
+    $("warning").textContent = warning;
+    $("warning").hidden = !warning;
+  })
+  .catch(() => {});
+resume();

@@ -14,6 +14,7 @@ MODEL = "openai/gpt-oss-120b"
 
 DATA_DIR_ENV_VAR = "CRYPTIC_AGENT_DATA_DIR"
 API_KEY_ENV_VAR = "GROQ_API_KEY"
+DATABASE_URL_ENV_VAR = "CRYPTIC_AGENT_DATABASE_URL"
 
 
 class MissingAPIKeyError(RuntimeError):
@@ -33,6 +34,11 @@ def raw_dir() -> Path:
 def lexicon_dir() -> Path:
     """Downloaded reference data (word lists, thesauri), see lexicon/sources.py."""
     return data_dir() / "lexicon"
+
+
+def database_url() -> str:
+    """The tutor's Postgres database (default: cryptic_tutor on this machine)."""
+    return os.environ.get(DATABASE_URL_ENV_VAR) or "postgresql:///cryptic_tutor"
 
 
 def get_api_key() -> str:

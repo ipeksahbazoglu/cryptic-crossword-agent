@@ -23,7 +23,7 @@ def test_help_lists_all_commands(capsys: pytest.CaptureFixture[str]) -> None:
 
     assert exc_info.value.code == 0
     out = capsys.readouterr().out
-    for command in ("scrape", "ingest", "solve", "chat", "eval"):
+    for command in ("scrape", "ingest", "solve", "chat", "db", "eval"):
         assert command in out
 
 
