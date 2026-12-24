@@ -2,6 +2,7 @@
 what it must not give away, and what the user just asked for."""
 
 import json
+from typing import Literal
 
 from cryptic_agent.agent.solver import WORKSHEET_GUIDE, clue_prompt
 from cryptic_agent.agent.verify import Verdict
@@ -52,8 +53,22 @@ VERIFY_PARSE = (
     "Check a full parse of this clue with code. The only way a parse becomes certain. "
     + WORKSHEET_GUIDE
 )
-NAMED_ALREADY = "They already named this answer: recap the full parse for them."
-NOT_NAMED = "They haven't named this answer: help them to it, don't say it."
+OFFERED_ALREADY = "They already gave this as their answer: recap the full parse for them."
+NOT_OFFERED = "They haven't given this as their answer: help them to it, don't say it."
+
+SUBMIT_GUESS = """\
+Call this when the user is offering a word as their answer, however they put it: a statement or
+a question ("could it be PLANET?", "what about PLANET?"). Don't call it when they doubt the word
+("I doubt it's PLANET"), ask what it means, or only mention it in passing. Code compares the word
+with the answer and tells them whether it is right."""
+SUBMIT_GUESS_ARGS = {
+    "type": "object",
+    "properties": {
+        "word": {"type": "string", "description": "The word, exactly as they typed it."}
+    },
+    "required": ["word"],
+}
+Outcome = Literal["right", "fits but unproven", "wrong", "wrong length", "untested"]
 
 ASKED = {
     "definition": """\
@@ -114,18 +129,21 @@ word "is" the indicator or that the wordplay "tells us" something. For example,
 REPLY = "Reply to them."
 # Code's comparison of a typed message with the answer, for the model.
 HAS_ANSWER = """\
-Reply to them. (Checked by code: their message contains the right answer. If they mean it as
-their answer, say it is right and ask them to enter it in the boxes.)"""
-ANSWER_IN_PASSING = """\
-Reply to them. (Checked by code: their message mentions the answer you are keeping back, but not
-as their answer. Don't confirm it, rule it out or repeat it: say they can test any answer in the
-boxes.)"""
-NO_ANSWER = """\
-Reply to them. (Checked by code: the right answer is not in their message,
-so any answer they suggest is wrong.)"""
-HAS_ROUGH_ANSWER = """\
-Reply to them. (Checked by code: their message contains the same answer as the rough parse. It
-fits, but you can't prove it.)"""
+Reply to them. (Checked by code: their message contains the answer you are keeping back. If they
+are offering it as their answer, call submit_guess. If not, don't say or hint whether it is right:
+respond to what they said about it, and ask whether that is their guess.)"""
+NO_ANSWER = (
+    """\
+Decide first: are they offering a word as their answer, even as a question? Then call submit_guess
+with it before you reply. (Checked by code: the right answer is not in their message, so any answer
+they suggest is wrong.)
+"""
+    + STICK_TO_THEIR_IDEA
+)
+
+MENTIONED_EARLIER = """
+They mentioned the right answer earlier without giving it as their guess. Don't use that word or
+show that it is right."""
 
 REWORD = """\
 That reply gives the answer away, so they have not been shown it. Write it again without the
@@ -159,6 +177,20 @@ def system_prompt(
     elif worksheet:
         parts.append(ANSWER_IS_OUT.format(answer=worksheet.answer))
     return "\n\n".join(parts)
+
+
+def recap(answer: str, *, known: bool) -> str:
+    return ASKED["recap" if known else "unproven_recap"].format(answer=answer)
+
+
+def guess_note(outcome: Outcome, guess: str) -> str:
+    """How to reply once code has compared a guess."""
+    if outcome in ("right", "fits but unproven"):
+        return "It is no longer a secret. " + recap(guess, known=outcome == "right")
+    if outcome == "wrong length":
+        return "They have been told it has the wrong number of letters. Help them on from there."
+    asked = ASKED["wrong_guess" if outcome == "wrong" else "untested_guess"]
+    return asked.format(guess=guess) + (f"\n{STICK_TO_THEIR_IDEA}" if outcome == "wrong" else "")
 
 
 def _parse_json(worksheet: Worksheet) -> str:

@@ -45,7 +45,6 @@ from cryptic_agent.models import (
     enumeration_lengths,
     normalize_answer,
     normalize_phrase,
-    strip_accents,
 )
 from cryptic_agent.tools.dictionary import Dictionary
 from cryptic_agent.tutor import prompts
@@ -113,6 +112,7 @@ PROGRESS = {
     "abbreviations": "looking up abbreviations…",
     "indicator_types": "weighing up an indicator…",
     "verify_parse": "checking the whole parse…",
+    "submit_guess": "checking your answer…",
 }
 THINKING = "thinking…"
 SOLVING = "solving…"
@@ -146,16 +146,6 @@ YES = re.compile(r"(yes|yeah|yep|yup|sure|ok|okay|go on|please)(,? please)?[.!]*
 GIVE_UP = re.compile(
     r"(i give up|reveal( it| the answer)?|(just )?(tell|show|give) me the answer"
     r"|what('s| is) (the|your) (answer|best guess))( please)?[.!?]*",
-    re.I,
-)
-# "is it X?", "it's X because...", but not "is it X-ish?" or "it's X of the..."
-OFFER = (
-    r"\b(?:is it|it['’]?s|it is|must be|could it be|answer is|guess is)\s+['\"‘“]?{answer}(?![\w-])"
-    r"\s*(?:$|[^\w\s]|because\b|since\b|as\b|from\b|right\b)"
-)
-DOUBT = re.compile(
-    r"\?|\b(?:not|never|cannot|nor)\b"
-    r"|\b(?:ca|do|does|did|is|are|was|has|wo|would|could|should)n['’]?t\b",
     re.I,
 )
 
@@ -193,7 +183,9 @@ class Session:
     shown: set[Part] = field(default_factory=set)  # parts highlighted so far
     said: list[str] = field(default_factory=list)  # everything the user typed
     replies: list[str] = field(default_factory=list)  # everything the model was heard to say
+    offered: set[str] = field(default_factory=set)  # words the user gave as their answer
     tried: set[str] = field(default_factory=set)  # answers the model has tested as a full parse
+    solver_answer: str = ""  # what the solver found by itself
     last_used: float = field(default_factory=time.monotonic)
     history: list[Message] = field(default_factory=list)
     progress: str = ""
@@ -204,36 +196,32 @@ class Session:
     def answer(self) -> str:
         return normalize_answer(self.worksheet.answer) if self.worksheet else ""
 
-    def named(self, answer: str) -> bool:
-        """Has the user put this answer forward? Asking or doubting is not enough."""
-        return any(
-            _offers(answer, text) or (mentions(answer, text) and not DOUBT.search(text))
-            for text in self.said
-        )
-
-    def secret(self) -> bool:
-        """Must the answer be kept back, even one nobody has found yet?"""
-        return not self.finished and not (self.answer and self.named(self.answer))
+    def typed(self, answer: str) -> bool:
+        """Has the user typed this word themselves, for whatever reason?"""
+        return any(mentions(answer, text) for text in self.said)
 
     def gives_away(self, text: str) -> bool:
-        """Would this reply tell the user an answer they have not found?"""
+        """Would this reply tell the user an answer they have not come up with?"""
         if self.finished:
             return False
-        answers = [a for a in {self.answer, *self.tried} if a and not self.named(a)]
-        return any(leaks(a, text, self.clue) for a in answers) or (
-            self.known and self.secret() and self._completes_pieces(text)
+        answers = {self.answer} if self.known else {self.answer, *self.tried}
+        return any(leaks(a, text, self.clue) for a in answers if not self.typed(a)) or (
+            self.known and not self.typed(self.answer) and self._completes_pieces(text)
         )
 
     def _completes_pieces(self, text: str) -> bool:
-        """Does this reply hand over the last of the letters that build the answer?"""
+        """Does this reply hand over the last of the letters that build the answer? Pieces
+        the clue prints or the user found are no secret, and a single one is a fair hint."""
         steps = self.worksheet.wordplay if self.worksheet else []
-        pieces = {normalize_answer(s.produces) for s in steps} - {"", self.answer}
         theirs = [self.clue, *self.said]
-        if all(any(_has_piece(p, t) for t in theirs) for p in pieces):  # or no pieces at all
-            return False
+        pieces = {
+            piece
+            for piece in {normalize_answer(s.produces) for s in steps} - {"", self.answer}
+            if not any(_has_piece(piece, t) for t in theirs)
+        }
         before = {p for p in pieces if any(_has_piece(p, t) for t in self.replies)}
         now = {p for p in pieces if _has_piece(p, text)}
-        return bool(now - before) and now | before == pieces
+        return len(pieces) > 1 and bool(now - before) and now | before == pieces
 
     def finish(self) -> None:
         self.finished = True
@@ -296,6 +284,7 @@ class Tutor:
     lexicon_path: Path | None = None  # None: the default one
     exclude_urls: Collection[str] = ()  # hides puzzles from every lookup, for evaluation
     sessions: dict[str, Session] = field(default_factory=dict)
+    adding: threading.Lock = field(default_factory=threading.Lock)
 
     # --- starting a clue ---
 
@@ -336,10 +325,13 @@ class Tutor:
         return self._add(Session(clue, enumeration, slots or None))
 
     def _add(self, session: Session) -> Session:
-        idle = [s for s in list(self.sessions.values()) if not s.lock.locked()]
-        if len(self.sessions) >= MAX_SESSIONS and idle:
-            self.sessions.pop(min(idle, key=lambda s: s.last_used).id, None)
-        self.sessions[session.id] = session
+        with self.adding:
+            while len(self.sessions) >= MAX_SESSIONS:
+                idle = [s for s in self.sessions.values() if not s.lock.locked()]
+                if not idle:
+                    break
+                self.sessions.pop(min(idle, key=lambda s: s.last_used).id, None)
+            self.sessions[session.id] = session
         return session
 
     # --- one turn ---
@@ -378,7 +370,7 @@ class Tutor:
             session.progress = ""
         if session.known and not was_known and action != "start":
             messages.append(Shown("notice", UNLOCKED))
-            if session.named(session.answer):
+            if session.answer in session.offered:
                 session.finish()
         return messages
 
@@ -394,8 +386,7 @@ class Tutor:
 
         def finish(said: str) -> None:
             session.finish()
-            instruction = prompts.ASKED["recap" if session.known else "unproven_recap"]
-            tutor(said, instruction.format(answer=session.answer))
+            tutor(said, prompts.recap(session.answer, known=session.known))
             session.recapped = True
 
         if action == "start":
@@ -409,26 +400,23 @@ class Tutor:
         elif action == "recap":  # when the first one failed
             finish("Recap the clue for me.")
         elif action == "guess":
-            guess, size = normalize_answer(text), len(session.cells())
             session.said.append(text)
-            said = f"My guess: {guess}"
-            if len(guess) != size:
-                notice(f"That has {len(guess)} letters, and the answer has {size}.")
-            elif guess == session.answer:
-                notice(
-                    f"Yes, {guess} is right."
-                    if session.known
-                    else f"{guess} fits, and I had it too, but I can't prove it."
-                )
-                finish(said)
-            elif session.known:
-                notice(f"It's not {guess}.")
-                tutor(said, prompts.ASKED["wrong_guess"].format(guess=guess), toolbox)
-            else:
-                tutor(said, prompts.ASKED["untested_guess"].format(guess=guess), toolbox)
+            guess = normalize_answer(text)
+            outcome, fact = _judge(session, guess)
+            if fact:
+                notice(fact)
+            if session.finished:
+                finish(f"My guess: {guess}")
+            elif outcome != "wrong length":
+                tutor(f"My guess: {guess}", prompts.guess_note(outcome, guess), toolbox)
         elif action == "message":
             session.said.append(text)
+            was_finished = session.finished
+            if not was_finished:
+                _add_submit_guess(session, toolbox, text, notice)
             tutor(text, _checked(session, text), toolbox)
+            if session.finished and not was_finished:  # the reply was the recap
+                session.recapped = True
         elif action == "thoughts":
             tutor("Yes, share your thoughts.", prompts.ASKED["thoughts"], toolbox)
             session.thoughts_given = messages[-1].text not in FALLBACKS
@@ -458,6 +446,7 @@ class Tutor:
             # "unsure" means the answer doesn't even fit: nothing worth passing on.
             if solved.verdict and solved.verdict.status != "unsure":
                 session.worksheet, session.verdict = solved.worksheet, solved.verdict
+                session.solver_answer = session.answer
                 session.known = solved.verdict.status == "confirmed"
             opening = SOLVED_START if session.known else UNSURE_START
         session.started = True
@@ -477,10 +466,8 @@ class Tutor:
             session.worksheet,
             session.verdict,
             known=session.known,
-            secret=session.secret(),
+            secret=not session.finished,
         )
-        if toolbox is not None and session.known and session.secret():
-            instruction += "\n" + prompts.STICK_TO_THEIR_IDEA
         if not session.known:
             instruction += "\n" + prompts.UNPROVEN
         messages: list[Message] = [
@@ -583,10 +570,10 @@ class Tutor:
                 "status": verdict.status,
                 "problems": [f"{c.name}: {c.detail}" for c in verdict.checks if not c.passed],
             }
-            if not session.finished and not session.named(verdict.answer):
-                result["note"] = prompts.NOT_NAMED
+            if verdict.answer not in session.offered and not session.finished:
+                result["note"] = prompts.NOT_OFFERED
             elif confirmed:
-                result["note"] = prompts.NAMED_ALREADY
+                result["note"] = prompts.OFFERED_ALREADY
             return result
 
         toolbox.tools["verify_parse"] = Tool(
@@ -595,7 +582,7 @@ class Tutor:
 
 
 def _understand(session: Session, text: str) -> tuple[Action, str]:
-    """Typed text that plainly means a button or a guess is treated as one."""
+    """Typed text that is nothing but a button or the answer needs no model to understand."""
     options = session.options()
     if "thoughts" in options and YES.fullmatch(text):
         return "thoughts", ""
@@ -604,21 +591,47 @@ def _understand(session: Session, text: str) -> tuple[Action, str]:
             return "reveal", ""
         if "best_guess" in options:
             return "best_guess", ""
-    if session.answer and not session.finished and _offers(session.answer, text):
+    if session.answer and not session.finished and normalize_answer(text) == session.answer:
         return "guess", session.answer
     return "message", text
 
 
-def _offers(answer: str, text: str) -> bool:
-    """Is the user proposing the answer ("Carpet?", "I think it's car pet"), rather than
-    only mentioning it?"""
-    if not answer:
-        return False
-    if normalize_answer(text) == answer:
-        return True
-    pattern = OFFER.format(answer=r"[\W_]*".join(answer))
-    offered = re.search(pattern, strip_accents(text), re.I)
-    return offered is not None and not DOUBT.search(text.replace("?", ""))
+def _judge(session: Session, guess: str) -> tuple[prompts.Outcome, str]:
+    """Compare a word offered as the answer with ours, and mark the clue solved if it is.
+    Returns the outcome and what to tell the user as a fact, if anything is certain."""
+    session.offered.add(guess)
+    size = len(session.cells())
+    if len(guess) != size:
+        return "wrong length", f"That has {len(guess)} letters, and the answer has {size}."
+    if guess == session.answer:
+        session.finish()
+        if session.known:
+            return "right", f"Yes, {guess} is right."
+        mine = ", and I had it too" if guess == session.solver_answer else ""
+        return "fits but unproven", f"{guess} fits{mine}, but I can't prove it."
+    return ("wrong", f"It's not {guess}.") if session.known else ("untested", "")
+
+
+def _add_submit_guess(
+    session: Session, toolbox: Toolbox, message: str, notice: Callable[[str], None]
+) -> None:
+    """Let the model say "this is their guess": understanding people is its job, comparing
+    words is code's. Only a word in this very message counts, so it can't guess for them."""
+
+    def submit_guess(word: str) -> dict[str, str]:
+        guess = normalize_answer(word)
+        if session.finished:
+            return {"error": "The clue is finished already."}
+        if not mentions(guess, message):
+            return {"error": "They did not type that word in this message, so it is no guess."}
+        outcome, fact = _judge(session, guess)
+        if fact:
+            notice(fact)
+        return {"result": outcome, "note": prompts.guess_note(outcome, guess)}
+
+    toolbox.tools["submit_guess"] = Tool(
+        "submit_guess", prompts.SUBMIT_GUESS, prompts.SUBMIT_GUESS_ARGS, submit_guess
+    )
 
 
 def _has_piece(piece: str, text: str) -> bool:
@@ -632,12 +645,10 @@ def _checked(session: Session, text: str) -> str:
     """The instruction for a typed message, with what code knows about it."""
     if session.finished or not session.answer:
         return prompts.REPLY
-    has_answer = mentions(session.answer, text)
-    if has_answer and session.secret():
-        return prompts.ANSWER_IN_PASSING
-    if session.known:
-        return prompts.HAS_ANSWER if has_answer else prompts.NO_ANSWER
-    return prompts.HAS_ROUGH_ANSWER if has_answer else prompts.REPLY
+    if mentions(session.answer, text):
+        return prompts.HAS_ANSWER
+    note = prompts.NO_ANSWER if session.known else prompts.REPLY
+    return note + (prompts.MENTIONED_EARLIER if session.typed(session.answer) else "")
 
 
 def _plain(text: str) -> str:

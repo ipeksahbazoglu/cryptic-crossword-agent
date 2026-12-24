@@ -1,6 +1,8 @@
 """The tutor end to end through its web API, with a scripted model and a tiny lexicon."""
 
 import json
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -209,32 +211,69 @@ def test_guess_of_the_wrong_length_costs_no_tokens(page: Page) -> None:
     assert page.llm.requests == []
 
 
-@pytest.mark.parametrize(
-    "text", ["Marbles?", "I think it's marbles", "is it MARBLES because...", "It's marbles? Fits!"]
-)
-def test_a_guess_can_be_typed_in_the_chat(page: Page, text: str) -> None:
+@pytest.mark.parametrize("text", ["marbles", " Marbles?", "MARBLES!"])
+def test_the_bare_answer_goes_straight_to_code(page: Page, text: str) -> None:
     page.practice().replies(say("Well done.")).turn("message", text)
 
     assert page.state["finished"]
+    assert len(page.llm.requests) == 1 and page.llm.requests[0]["tools"] is None  # the recap
 
 
-def test_stating_the_answer_in_passing_lets_the_model_judge(page: Page) -> None:
-    page.practice().replies(say("Yes, MARBLES.")).turn("message", "marbles are small glass balls")
+@pytest.mark.parametrize("text", ["What about marbles?", "could be marbles, since it rhymes"])
+def test_the_model_submits_a_guess_it_recognises(page: Page, text: str) -> None:
+    page.practice().replies(call("submit_guess", word="Marbles"), say("MARBLES it is.")).turn(
+        "message", text
+    )
 
-    assert page.last["text"] == "Yes, MARBLES."  # they said it first: not a leak
+    assert [m["text"] for m in page.messages] == ["Yes, MARBLES is right.", "MARBLES it is."]
+    assert page.state["finished"] and "recap" not in page.options
+    assert "Recap the full parse" in page.prompt()
+
+
+def test_a_wrong_guess_in_a_question(page: Page) -> None:
+    page.practice().replies(call("submit_guess", word="baubles"), say("BAUBLES has a U.")).turn(
+        "message", "What about baubles?"
+    )
+
+    assert [m["text"] for m in page.messages] == ["It's not BAUBLES.", "BAUBLES has a U."]
     assert not page.state["finished"]
-    assert "contains the right answer" in page.prompt()
 
 
-@pytest.mark.parametrize(
-    "text", ["the definition can't be marbles, can it", "is it marbles-ish?", "Do marbles matter?"]
-)
-def test_doubting_the_answer_neither_solves_it_nor_unlocks_it(page: Page, text: str) -> None:
-    page.practice().replies(say("MARBLES, yes."), say("Try it in the boxes.")).turn("message", text)
+@pytest.mark.parametrize("text", ["I doubt it's marbles", "is it marbles-ish?", "maybe marbles"])
+def test_the_answer_in_a_message_solves_nothing_by_itself(page: Page, text: str) -> None:
+    page.practice().replies(say("Is MARBLES your guess?")).turn("message", text)
 
-    assert page.last["text"] == "Try it in the boxes."
+    assert page.last["text"] == "Is MARBLES your guess?"  # their own word: not a leak
+    assert not page.state["finished"] and "reveal" in page.options
+    assert "ask whether that is their guess" in page.prompt()
+    assert "They have seen the answer" not in page.prompt()
+
+
+@pytest.mark.parametrize("word", ["marbles", "MARBLES", "rambles"])
+def test_the_model_cannot_guess_for_the_user(page: Page, word: str) -> None:
+    page.practice().replies(call("submit_guess", word=word), say("Tell me more.")).turn(
+        "message", "is it about toys?"
+    )
+
+    assert [m["text"] for m in page.messages] == ["Tell me more."]
     assert not page.state["finished"]
-    assert "Don't confirm it" in page.prompt() and "They have seen the answer" not in page.prompt()
+    assert (
+        "did not type that word" in page.prompt()
+        and "right" not in page.llm.requests[-1]["messages"][-1]["content"]
+    )
+
+
+def test_the_model_is_reminded_of_an_answer_they_only_mentioned(page: Page) -> None:
+    # Seen live: after "I doubt it's lover", the next reply used LOVER as a fact.
+    page.practice().replies(say("Why not?")).turn("message", "I doubt it's marbles")
+    page.replies(say("Hm.")).turn("message", "what about muddled?")
+    assert "mentioned the right answer earlier" in page.prompt()
+
+
+def test_an_earlier_message_is_not_a_guess_now(page: Page) -> None:
+    page.practice().replies(say("Why not?")).turn("message", "I doubt it's marbles")
+    page.replies(call("submit_guess", word="marbles"), say("Go on.")).turn("message", "hmm")
+    assert not page.state["finished"]
 
 
 def test_reveal(page: Page) -> None:
@@ -297,6 +336,16 @@ def test_blocks_the_user_found_can_be_confirmed(buttercup: Page) -> None:
     assert buttercup.last["text"] == "Yes: a butter, then a cup."
 
 
+def test_a_piece_printed_in_the_clue_is_no_secret(page: Page) -> None:
+    friend = page.practice([0, 1, 2, 3, 4])  # R inside Fiend
+    text = "There are two pieces: 'right' is shortened to R, and it goes inside 'Fiend'."
+    assert friend.replies(say(text)).turn("blocks").last["text"] == text
+
+    friend.replies(say("F starts 'Fiend'.")).turn("letter")
+    second = "R is the usual short form of 'right'."
+    assert friend.replies(say(second)).turn("letter").last["text"] == second
+
+
 def test_the_fallback_does_not_leak_either(page: Page) -> None:
     session = page.tutor.practice()
     assert session.worksheet
@@ -355,6 +404,31 @@ def test_the_pencilled_answer_is_kept_back_too(page: Page) -> None:
 def test_thoughts_can_be_asked_for_again_after_the_fallback(page: Page) -> None:
     unsolved(page).replies(say("TREASON."), say("TREASON!")).turn("thoughts")
     assert page.last["text"] == FALLBACKS[0] and "thoughts" in page.options
+
+
+def test_other_answers_can_be_discussed_when_the_real_one_is_known(page: Page) -> None:
+    sheet = practice_clues()[0].worksheet.model_dump() | {"answer": "BAUBLES"}
+    page.practice().replies(call("verify_parse", **sheet), say("BAUBLES has a U.")).turn(
+        "message", "toys that hang on a tree?"
+    )
+    assert page.last["text"] == "BAUBLES has a U."
+
+
+def test_the_users_own_word_can_be_discussed(page: Page) -> None:
+    nothing_found(page).replies(
+        call("verify_parse", **UNPROVEN), say("TREASON uses every letter.")
+    ).turn("message", "What about treason?")
+
+    assert page.last["text"] == "TREASON uses every letter." and not page.state["finished"]
+
+
+def test_the_user_gets_the_credit_for_their_own_answer(page: Page) -> None:
+    nothing_found(page).replies(
+        call("submit_guess", word="treason"), call("verify_parse", **UNPROVEN), say("It may be.")
+    ).turn("message", "What about treason?")
+    page.replies(say("Thoughts.")).turn("guess", "treason")
+
+    assert page.messages[0]["text"] == "TREASON fits, but I can't prove it."
 
 
 def test_guessing_the_pencilled_answer_is_not_called_right(page: Page) -> None:
@@ -577,7 +651,22 @@ def test_progress_never_names_what_is_tested(page: Page, lexicon: Lexicon) -> No
     page.replies(call("find_anagrams", letters="rambles"), say("Yes.")).turn("message", "anagram?")
 
     assert seen == ["thinking…", "thinking…"] and session.progress == ""
-    assert set(PROGRESS) == {*Toolbox(Dictionary([]), lexicon).tools, "verify_parse"}
+    assert set(PROGRESS) == {
+        *Toolbox(Dictionary([]), lexicon).tools,
+        "verify_parse",
+        "submit_guess",
+    }
+
+
+def test_the_session_limit_holds_under_load(page: Page) -> None:
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        with ThreadPoolExecutor(20) as pool:
+            list(pool.map(lambda _: page.tutor.practice(), range(1500)))
+    finally:
+        sys.setswitchinterval(interval)
+    assert len(page.tutor.sessions) == MAX_SESSIONS
 
 
 def test_the_least_recently_used_session_is_dropped(page: Page) -> None:
