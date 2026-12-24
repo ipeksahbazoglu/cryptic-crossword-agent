@@ -1,0 +1,93 @@
+# Scope: cryptic clue tutor (chat service + MCP server)
+
+Status: design, no tutor code yet (scoped 2026-12-09, redesigned 2026-12-24).
+
+Goal: a chat that helps the user solve a cryptic clue, with interactive, illustrated hints.
+Built to practise AI engineering: tool use, streaming, guardrails, evals.
+
+## Principle
+
+This is an LLM product. The LLM reasons about the clue, chooses what to say and talks to the
+user. Code does the string work it is bad at: anagrams, hidden words, reversals, letter counts,
+dictionary and past-clue lookups. The LLM calls that code as tools and reasons over the results.
+
+## Flow
+
+| | Practice | The user's own clue |
+|---|---|---|
+| Clue | one from the database the user hasn't seen | typed in by the user |
+| Parse | already known, from the blogger's explanation | the solver runs first |
+| Result | **known** | **known** if confirmed, else **not known** (pencilled or unsure) |
+
+**Known:** the tutor offers options: definition, indicator, fodder, technique, building blocks,
+a letter, reveal. Only parts this clue has are offered (no fodder in a double definition). The
+LLM explains the chosen part, and the page highlights the words.
+
+**Not known:** those options are not shown. The tutor says it isn't sure and asks "Do you want
+my thoughts on what each part could be?" If yes, the LLM gives its candidates for each part with
+its reasons, using the pencilled parse and tool results, and the two work on it together. If a
+joint parse is confirmed, the options appear.
+
+In both, the user can type anything at any time: a guess, a question, a theory. The LLM answers,
+calling tools to test ideas. The session ends with a recap of the full parse.
+
+## Who does what
+
+| LLM | Code |
+|---|---|
+| solve the clue, using tools | anagram, substring, reversal and letter checks |
+| read the blogger's explanation into a parse | check the parse's letters build the answer |
+| explain hints, discuss theories, give thoughts | look up past clues, synonyms, abbreviations |
+| judge meaning: does this definition fit? | `verify`: is the parse confirmed, so options can show? |
+| choose the next useful hint | track the session; compare a guess with a known answer |
+
+## Rules
+
+- Never present a thought as a fact. Known parts are stated plainly; anything else is "could be"
+  or "probably".
+- The LLM is given the full parse when it is known, so it can teach well. It must not give the
+  answer away before the user solves it or asks; code checks replies for the answer and has the
+  LLM reword. Eval target: LEAKED BEFORE REVEAL = 0.
+- The user can reveal the answer at any time. No streaks or points.
+- Never show Fifteensquared explanations word for word.
+
+## Data
+
+- Postgres, installed directly on the Mac with Homebrew (decided 2026-12-24; lighter than a
+  container): posts, clues, parses, clue_facts, sessions, session_events (drawn in
+  `tutor-flow.html`). The lexicon stays in SQLite.
+- Weekly update: scrape new posts, parse, upsert, then the LLM turns explanations into parses.
+- A clue joins the practice pool when its parse uses the clue's words and builds the blogger's
+  answer. The blogger is trusted on meaning, so this does not need `verify`'s past-clue rule.
+- Memory: when a clue shares a technique, indicator, definition or part with one the user has
+  seen, the LLM is given that earlier clue and can mention it. Exact matches, no embeddings.
+
+## Solver (done)
+
+PRs #23, #24, #25, #27 and #28. Tier 0, right / wrong: 446 / 0 (seen) and 513 / 0 (held out).
+Confirmed needs a past clue for the definition (`verify.THESAURUS_COUNTS = False`). Not yet
+measured: tiers 1 and 2 under these rules.
+
+## Milestones (one PR each)
+
+1. Browser chat: LLM tutor + tools, both flows, option buttons, clue highlights. Local web
+   server, sessions in memory, a few invented practice clues.
+2. Tutor eval: scripted conversations scored for leaks, false certainty and usefulness.
+3. Explanations to parses by LLM, with a measured sample.
+4. Postgres, weekly update, practice pool, saved sessions.
+5. Richer visuals: animated anagrams and building blocks.
+6. Memory.
+7. The tutor as MCP tools.
+
+## Open decisions
+
+- Model for the tutor and for reading explanations. Leaning Groq `openai/gpt-oss-120b`; the 4B
+  local model froze the 8 GB Mac on 2026-12-21. PR #29 (local model, Postgres container) is open.
+- How many clues a week to turn into parses, within Groq's 200,000 tokens a day. This would
+  replace the earlier decision to work out facts for every clue.
+- Frontend: starts as one plain HTML/JS page in the style of `tutor-flow.html`; the colour
+  scheme is still to be chosen. Revisit React if it outgrows one page.
+
+## Out of scope
+
+User accounts, whole grids, a mobile app, voice.
