@@ -1,0 +1,480 @@
+"""The tutor end to end through its web API, with a scripted model and a tiny lexicon."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from cryptic_agent.agent.tools import Toolbox
+from cryptic_agent.lexicon.store import Lexicon
+from cryptic_agent.llm.client import (
+    Completion,
+    InvalidToolCallError,
+    LLMError,
+    RateLimitedError,
+    ScriptedLLM,
+    ToolCall,
+    Usage,
+)
+from cryptic_agent.tools.dictionary import Dictionary
+from cryptic_agent.tutor.chat import (
+    LEAK_FALLBACK,
+    MAX_ROUNDS,
+    MAX_SESSIONS,
+    OUT_OF_QUOTA,
+    PROGRESS,
+    TROUBLE,
+    UNLOCKED,
+    Tutor,
+)
+from cryptic_agent.tutor.practice import practice_clues
+from cryptic_agent.tutor.web import create_app
+
+PROVEN = {  # the test lexicon has "Crime" -> TREASON
+    "answer": "TREASON",
+    "definitions": [{"text": "crime", "position": "end"}],
+    "wordplay": [
+        {
+            "mechanism": "anagram",
+            "indicator": "arranged",
+            "fodder": "Senator",
+            "produces": "TREASON",
+            "explanation": "",
+        }
+    ],
+    "link_words": [],
+    "confidence": "confirmed",
+    "alternatives": [],
+}
+# "Senator arranged wrongdoing": the letters work, but no past clue backs the definition.
+UNPROVEN = PROVEN | {"definitions": [{"text": "wrongdoing", "position": "end"}]}
+
+
+def say(text: str) -> Completion:
+    return Completion(text, [], "stop", Usage(100, 20))
+
+
+def call(name: str, **arguments: Any) -> Completion:
+    return Completion("", [ToolCall("c1", name, arguments)], "tool_calls", Usage(100, 20))
+
+
+class Page:
+    """What the browser does: start a clue, take turns, keep the latest state."""
+
+    def __init__(self, llm: ScriptedLLM, lexicon_path: Path) -> None:
+        self.llm = llm
+        self.tutor = Tutor(llm, Dictionary(["treason", "senator", "carpet"]), lexicon_path)
+        self.http = TestClient(create_app(self.tutor), base_url="http://127.0.0.1")
+        self.state: dict[str, Any] = {}
+        self.messages: list[dict[str, Any]] = []
+
+    def practice(self, seen: list[int] | None = None) -> "Page":
+        self.state = self.http.post("/api/practice", json={"seen": seen or []}).json()
+        return self.turn("start")
+
+    def own(self, clue: str = "Senator arranged wrongdoing", enumeration: str = "7") -> "Page":
+        response = self.http.post("/api/clue", json={"clue": clue, "enumeration": enumeration})
+        self.state = response.json()
+        return self.turn("start")
+
+    def turn(self, action: str, text: str = "") -> "Page":
+        response = self.http.post(
+            f"/api/sessions/{self.state['id']}/turn", json={"action": action, "text": text}
+        )
+        assert response.status_code == 200, response.text
+        self.messages, self.state = response.json()["messages"], response.json()["state"]
+        return self
+
+    def replies(self, *replies: Completion | Exception) -> "Page":
+        self.llm.replies.extend(replies)
+        return self
+
+    @property
+    def options(self) -> list[str]:
+        return [o["id"] for o in self.state["options"]]
+
+    @property
+    def last(self) -> dict[str, Any]:
+        return self.messages[-1]
+
+    def prompt(self, request: int = -1) -> str:
+        """Everything the model was sent in one call."""
+        return json.dumps(self.llm.requests[request]["messages"], ensure_ascii=False)
+
+
+@pytest.fixture
+def page(lexicon_path: Path) -> Page:
+    return Page(ScriptedLLM([]), lexicon_path)
+
+
+def unsolved(page: Page) -> Page:
+    """A clue the solver could only pencil in."""
+    sheet = say(json.dumps(UNPROVEN))
+    agent = call("submit_answer", **UNPROVEN)
+    page.replies(sheet, agent).own()
+    page.llm.requests.clear()
+    return page
+
+
+# --- practice: the parse is known ---
+
+
+def test_practice_offers_the_parts_this_clue_has(page: Page) -> None:
+    anagram = page.practice()
+    assert anagram.options == [
+        "definition", "indicator", "fodder", "technique", "letter", "reveal",
+    ]  # fmt: skip
+    assert anagram.state["known"] and anagram.state["highlights"] == {}
+    assert page.llm.requests == []  # starting costs nothing
+
+
+def test_options_differ_by_clue(page: Page) -> None:
+    by_answer = {}
+    for i, clue in enumerate(practice_clues()):
+        others = [n for n in range(len(practice_clues())) if n != i]
+        by_answer[clue.worksheet.answer] = page.practice(others).options
+
+    assert "blocks" in by_answer["BUTTERCUP"] and "indicator" not in by_answer["BUTTERCUP"]
+    assert "blocks" in by_answer["FRIEND"] and "blocks" not in by_answer["PEEK"]
+    assert by_answer["CRANE"] == ["definition", "technique", "letter", "reveal"]
+
+
+def test_practice_skips_seen_clues_then_starts_again(page: Page) -> None:
+    assert page.practice([0, 1]).state["practice"] == 2
+    assert page.practice(list(range(8))).state["practice"] == 0
+
+
+def test_an_option_is_explained_by_the_model_and_highlighted(page: Page) -> None:
+    page.practice().replies(say("The definition is 'Little glass balls'.")).turn("definition")
+
+    assert page.last["text"] == "The definition is 'Little glass balls'."
+    assert not page.last["tentative"]
+    assert page.state["highlights"] == {"definition": [0, 1, 2]}
+    assert '\\"answer\\":\\"MARBLES\\"' in page.prompt()  # it teaches from the full parse
+    assert "Never write the answer" in page.prompt()
+    assert page.llm.requests[-1]["tools"] is None  # nothing to look up
+
+
+def test_the_model_is_told_which_parts_to_keep_to_itself(page: Page) -> None:
+    page.practice().replies(say("Look at the start.")).turn("definition")
+    assert "the technique ('anagram'); the indicator ('muddled')" in page.prompt()
+    assert "the definition (" not in page.prompt()
+
+    page.replies(say("Muddled.")).turn("technique")
+    assert "not been told these parts: the fodder ('rambles')." in page.prompt()
+
+
+def test_the_state_never_holds_the_answer_before_it_is_out(page: Page) -> None:
+    page.practice().replies(say("From the fodder.")).turn("letter")
+
+    assert page.state["cells"] == ["M", "", "", "", "", "", ""]
+    assert page.messages[0] == {"kind": "notice", "text": "Letter 1 is M.", "tentative": False}
+    assert "MARBLES" not in json.dumps(page.state)
+
+
+def test_letters_stop_before_the_answer_is_complete(page: Page) -> None:
+    page.practice()
+    for _ in range(6):
+        page.replies(say("Here.")).turn("letter")
+
+    assert page.state["cells"].count("") == 1
+    assert "letter" not in page.options
+
+
+def test_right_guess_finishes_with_a_recap(page: Page) -> None:
+    page.practice().replies(say("Rearrange 'rambles' for MARBLES.")).turn("guess", "marbles")
+
+    assert [m["text"] for m in page.messages] == [
+        "Yes, MARBLES is right.",
+        "Rearrange 'rambles' for MARBLES.",
+    ]
+    assert page.state["finished"] and "".join(page.state["cells"]) == "MARBLES"
+    assert set(page.state["highlights"]) == {"definition", "indicator", "fodder"}
+    assert "reveal" not in page.options and "letter" not in page.options
+
+
+def test_wrong_guess_is_checked_by_code_and_discussed(page: Page) -> None:
+    page.practice().replies(say("A fair thought.")).turn("guess", "baubles")
+
+    assert [m["text"] for m in page.messages] == ["It's not BAUBLES.", "A fair thought."]
+    assert not page.state["finished"]
+
+
+def test_guess_of_the_wrong_length_costs_no_tokens(page: Page) -> None:
+    page.practice().turn("guess", "ball")
+
+    assert page.last["text"] == "That has 4 letters, and the answer has 7."
+    assert page.llm.requests == []
+
+
+@pytest.mark.parametrize("text", ["Marbles?", "I think it's marbles", "is it MARBLES because..."])
+def test_a_guess_can_be_typed_in_the_chat(page: Page, text: str) -> None:
+    page.practice().replies(say("Well done.")).turn("message", text)
+
+    assert page.state["finished"]
+
+
+def test_naming_the_answer_without_offering_it_lets_the_model_judge(page: Page) -> None:
+    page.practice().replies(say("Why not MARBLES?")).turn("message", "It can't be marbles")
+
+    assert page.last["text"] == "Why not MARBLES?"  # they said it first: not a leak
+    assert not page.state["finished"]
+    assert "contains the right answer" in page.prompt()
+
+
+def test_reveal(page: Page) -> None:
+    page.practice().replies(say("Here is how it works.")).turn("reveal")
+
+    assert page.messages[0]["text"] == "The answer is MARBLES."
+    assert page.state["finished"]
+
+
+@pytest.mark.parametrize("text", ["I give up", "tell me the answer please", "What's the answer?"])
+def test_reveal_can_be_typed(page: Page, text: str) -> None:
+    assert page.practice().replies(say("Recap.")).turn("message", text).state["finished"]
+
+
+def test_asking_not_to_be_told_does_not_reveal(page: Page) -> None:
+    page.practice().replies(say("Of course.")).turn("message", "don't tell me the answer")
+    assert not page.state["finished"]
+
+
+# --- keeping the answer back ---
+
+
+def test_a_leak_is_reworded(page: Page) -> None:
+    page.practice().replies(say("It means MARBLES."), say("Think of toys.")).turn("definition")
+
+    assert page.last["text"] == "Think of toys."
+    assert "gives the answer away" in page.prompt()
+    assert "MARBLES" not in json.dumps(page.tutor.sessions[page.state["id"]].history)
+
+
+def test_a_second_leak_gets_the_fallback(page: Page) -> None:
+    page.practice().replies(say("MARBLES."), say("M-A-R-B-L-E-S")).turn("definition")
+    assert page.last["text"] == LEAK_FALLBACK
+
+
+def test_a_failed_rewording_does_not_show_the_leak(page: Page) -> None:
+    page.practice().replies(say("MARBLES."), LLMError("down")).turn("definition")
+    assert [m["text"] for m in page.messages] == [TROUBLE]
+
+
+# --- the user's own clue ---
+
+
+def test_a_proven_clue_gets_the_options(page: Page) -> None:
+    page.own("Crime of broken Senator")  # tier 0: code alone
+
+    assert page.state["known"]
+    assert "definition" in page.options and "thoughts" not in page.options
+    assert "TREASON" not in json.dumps([page.messages, page.state])
+
+
+def test_an_unproven_clue_offers_thoughts_only(page: Page) -> None:
+    unsolved(page)
+
+    assert not page.state["known"]
+    assert page.options == ["thoughts", "best_guess"]
+    assert "Do you want my thoughts" in page.last["text"]
+    assert "TREASON" not in json.dumps([page.messages, page.state])
+    for hidden in ("definition", "reveal", "letter"):
+        response = page.http.post(f"/api/sessions/{page.state['id']}/turn", json={"action": hidden})
+        assert response.status_code == 422
+
+
+@pytest.mark.parametrize(("action", "text"), [("thoughts", ""), ("message", "Yes please!")])
+def test_thoughts_are_marked_as_thoughts(page: Page, action: str, text: str) -> None:
+    unsolved(page).replies(
+        call("synonyms", phrase="wrongdoing"), say("'arranged' could be the indicator.")
+    ).turn(action, text)
+
+    assert page.last["tentative"]
+    assert "could be" in page.prompt() and "each part could be" in page.prompt()
+    assert "no past clue links" in page.prompt()  # why it wasn't proven
+    assert page.options == ["best_guess"]
+
+
+def test_the_pencilled_answer_is_kept_back_too(page: Page) -> None:
+    unsolved(page).replies(say("Could be TREASON."), say("Try rearranging.")).turn("thoughts")
+    assert page.last["text"] == "Try rearranging."
+
+
+def test_guessing_the_pencilled_answer_is_not_called_right(page: Page) -> None:
+    unsolved(page).replies(say("My best thoughts are...")).turn("guess", "treason")
+
+    assert page.messages[0]["text"] == "TREASON fits, and I had it too, but I can't prove it."
+    assert page.last["tentative"] and "are thoughts" in page.prompt()
+
+
+def test_best_guess_is_shown_when_asked_for(page: Page) -> None:
+    unsolved(page).replies(say("TREASON could be right.")).turn("best_guess")
+
+    assert "can't prove it" in page.messages[0]["text"]
+    assert page.last["text"] == "TREASON could be right."
+    assert page.options == []
+
+
+def test_a_joint_parse_that_verifies_unlocks_the_options(page: Page) -> None:
+    session = page.tutor.own_clue("Senator arranged crime", "7")
+    session.started = True  # as if the solver had found nothing
+    page.state = session.state()
+    assert "definition" not in page.options
+
+    page.replies(call("verify_parse", **PROVEN), say("Your idea works. Now rearrange.")).turn(
+        "message", "Could arranged mean an anagram of Senator?"
+    )
+
+    assert page.messages[-1]["text"] == UNLOCKED
+    assert page.state["known"] and "definition" in page.options
+    assert "TREASON" not in json.dumps([page.messages, page.state])
+    assert "don't say it" in page.prompt()
+
+
+def test_a_joint_parse_with_the_answer_already_named_finishes(page: Page) -> None:
+    session = page.tutor.own_clue("Senator arranged crime", "7")
+    session.started = True
+    page.state = session.state()
+    page.replies(call("verify_parse", **PROVEN), say("TREASON it is.")).turn("guess", "treason")
+
+    assert page.state["finished"] and page.state["known"] and "recap" in page.options
+    assert page.messages[0]["text"] == "TREASON it is."
+
+
+def test_an_unproven_parse_unlocks_nothing(page: Page) -> None:
+    unsolved(page).replies(call("verify_parse", **UNPROVEN), say("Not proven yet.")).turn(
+        "message", "an anagram?"
+    )
+    assert not page.state["known"] and page.options == ["thoughts", "best_guess"]
+
+
+# --- when the model misbehaves or is unavailable ---
+
+
+def test_rate_limit_mid_chat_keeps_the_session(page: Page) -> None:
+    page.practice().replies(RateLimitedError("per day")).turn("definition")
+
+    assert page.last == {"kind": "error", "text": OUT_OF_QUOTA, "tentative": False}
+    assert page.replies(say("Back again.")).turn("definition").last["text"] == "Back again."
+
+
+def test_rate_limit_while_solving_can_be_retried(page: Page) -> None:
+    page.replies(RateLimitedError("per day")).own()
+    assert page.last["text"] == OUT_OF_QUOTA and page.options == ["start"]
+
+    page.replies(say(json.dumps(UNPROVEN)), call("submit_answer", **UNPROVEN)).turn("start")
+    assert page.options == ["thoughts", "best_guess"]
+
+
+def test_reveal_works_without_the_model(page: Page) -> None:
+    page.practice().replies(LLMError("down")).turn("reveal")
+    assert [m["text"] for m in page.messages] == ["The answer is MARBLES.", TROUBLE]
+
+
+def test_an_empty_reply_is_retried_once(page: Page) -> None:
+    # Seen live: a recap came back empty.
+    assert page.practice().replies(say(" "), say("Here.")).turn("fodder").last["text"] == "Here."
+    assert page.replies(say(""), InvalidToolCallError("bad")).turn("fodder").last["text"] == TROUBLE
+
+
+def test_a_recap_that_failed_can_be_asked_for(page: Page) -> None:
+    unsolved(page).replies(LLMError("down")).turn("guess", "treason")
+    assert page.options == ["recap"]
+
+    assert page.replies(say("My best thoughts...")).turn("recap").last["tentative"]
+    assert page.options == [] and "are thoughts" in page.prompt()
+
+
+def test_tool_rounds_are_capped(page: Page) -> None:
+    looping = [call("synonyms", phrase=str(n)) for n in range(MAX_ROUNDS - 1)]
+    page.practice().replies(*looping, InvalidToolCallError("bad"), say("Enough.")).turn(
+        "message", "is it an anagram?"
+    )
+
+    assert page.last["text"] == "Enough."
+    assert page.llm.requests[-1]["tools"] is None
+
+
+def test_history_is_bounded(page: Page) -> None:
+    page.practice()
+    for n in range(12):
+        page.replies(say(f"reply {n}")).turn("message", f"question {n}")
+
+    assert len(page.llm.requests[-1]["messages"]) == 1 + 8 + 2
+    assert "question 11" in page.prompt() and "question 5" not in page.prompt()
+
+
+# --- the web layer ---
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"clue": "", "enumeration": "7"},
+        {"clue": "x" * 300, "enumeration": "7"},
+        {"clue": "Senator arranged crime", "enumeration": ""},
+        {"clue": "Senator arranged crime", "enumeration": "seven"},
+        {"clue": "Senator arranged crime", "enumeration": "0"},
+        {"clue": "Senator arranged crime", "enumeration": "99999"},
+        {"clue": "Senator arranged crime", "enumeration": "7", "pattern": "T?E"},
+        {"clue": "Senator arranged crime", "enumeration": "7", "pattern": "T?E?S?1"},
+    ],
+)
+def test_bad_clues_are_explained(page: Page, body: dict[str, str]) -> None:
+    response = page.http.post("/api/clue", json=body)
+    assert response.status_code == 422
+    assert isinstance(response.json()["detail"], str)
+
+
+def test_a_pasted_clue_may_carry_its_length_and_pattern(page: Page) -> None:
+    body = {"clue": "  Senator arranged  crime (7)", "pattern": "t.e_s?n"}
+    state = page.http.post("/api/clue", json=body).json()
+
+    assert state["words"] == ["Senator", "arranged", "crime"]
+    assert state["cells"] == ["T", "", "E", "", "S", "", "N"]
+
+
+def test_bad_turns(page: Page) -> None:
+    page.practice()
+    url = f"/api/sessions/{page.state['id']}/turn"
+
+    assert page.http.post(url, json={"action": "message", "text": "  "}).status_code == 422
+    assert page.http.post(url, json={"action": "dance"}).status_code == 422
+    assert page.http.post("/api/sessions/nope/turn", json={"action": "start"}).status_code == 404
+    with page.tutor.sessions[page.state["id"]].lock:  # a turn is still running
+        assert page.http.post(url, json={"action": "reveal"}).status_code == 409
+
+
+def test_other_hosts_are_refused(page: Page) -> None:
+    assert page.http.get("/", headers={"host": "evil.example"}).status_code == 400
+
+
+def test_the_page_is_served(page: Page) -> None:
+    assert "<title>" in page.http.get("/").text
+
+
+def test_progress_never_names_what_is_tested(page: Page, lexicon: Lexicon) -> None:
+    page.practice()
+    seen: list[str] = []
+    session = page.tutor.sessions[page.state["id"]]
+    complete = page.llm.complete
+
+    def watching(*args: Any, **kwargs: Any) -> Completion:
+        url = f"/api/sessions/{session.id}/progress"
+        seen.append(page.http.get(url).json()["progress"])
+        return complete(*args, **kwargs)
+
+    page.tutor.llm = type("Watching", (), {"complete": staticmethod(watching)})()
+    page.replies(call("find_anagrams", letters="rambles"), say("Yes.")).turn("message", "anagram?")
+
+    assert seen == ["thinking…", "thinking…"] and session.progress == ""
+    assert set(PROGRESS) == {*Toolbox(Dictionary([]), lexicon).tools, "verify_parse"}
+
+
+def test_old_sessions_are_dropped(page: Page) -> None:
+    first = page.tutor.practice()
+    for _ in range(MAX_SESSIONS):
+        page.tutor.practice()
+    assert first.id not in page.tutor.sessions and len(page.tutor.sessions) == MAX_SESSIONS

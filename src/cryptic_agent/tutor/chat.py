@@ -1,0 +1,595 @@
+"""The tutor: sessions, and what happens in one turn of the chat.
+
+The model reasons and does the talking. Code decides only what it can be certain of:
+whether the parse is known (so which options to offer), whether a guess is the answer,
+which clue words to highlight, and whether a reply gives the answer away.
+
+    practice()    a built-in clue, parse known
+    own_clue()    the user's clue; its "start" turn runs the Solver
+    turn()        a button, a guess or a typed message -> what to show in the chat
+
+Knows nothing about the web: web.py is a thin layer over this. A turn is slow and blocking;
+it opens its own lexicon connection, so turns of different sessions can run in different
+threads. One session takes one turn at a time (`Session.lock`).
+"""
+
+import logging
+import re
+import threading
+import time
+import unicodedata
+import uuid
+from collections.abc import Callable, Collection
+from contextlib import closing
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+from cryptic_agent.agent.solver import MAX_RESULT_CHARS, Solver, Step
+from cryptic_agent.agent.tools import Tool, Toolbox
+from cryptic_agent.agent.verify import Verdict, verify
+from cryptic_agent.agent.worksheet import WORKSHEET_SCHEMA, Worksheet
+from cryptic_agent.lexicon.store import Lexicon
+from cryptic_agent.llm.client import (
+    Completion,
+    Effort,
+    InvalidToolCallError,
+    LLMClient,
+    LLMError,
+    Message,
+    RateLimitedError,
+)
+from cryptic_agent.mcp_server import ENUMERATION
+from cryptic_agent.models import enumeration_lengths, normalize_answer
+from cryptic_agent.tools.dictionary import Dictionary
+from cryptic_agent.tutor import prompts
+from cryptic_agent.tutor.highlight import Part, highlights
+from cryptic_agent.tutor.leaks import leaks
+from cryptic_agent.tutor.practice import practice_clues
+
+logger = logging.getLogger(__name__)
+
+MAX_ROUNDS = 4  # model calls that may use tools, per turn
+MAX_TOKENS = 2500  # per call, hidden reasoning included
+HISTORY = 8  # chat messages the model is sent again each turn (free tier: 8,000 tokens/min)
+MAX_HISTORY_CHARS = 800  # of each of them
+MAX_CLUE_CHARS = 200
+MAX_LETTERS = 40
+MAX_SESSIONS = 50  # the oldest is dropped after this
+
+Action = Literal[
+    "start",
+    "message",
+    "guess",
+    "thoughts",
+    "best_guess",
+    "definition",
+    "indicator",
+    "fodder",
+    "technique",
+    "blocks",
+    "letter",
+    "reveal",
+    "recap",
+]
+
+LABELS: dict[Action, str] = {
+    "start": "Try solving again",
+    "thoughts": "Yes, share your thoughts",
+    "best_guess": "Show your best guess",
+    "definition": "Definition",
+    "indicator": "Indicator",
+    "fodder": "Fodder",
+    "technique": "Technique",
+    "blocks": "Building blocks",
+    "letter": "A letter",
+    "reveal": "Reveal",
+    "recap": "Recap",
+}
+SHOWS: dict[Action, tuple[Part, ...]] = {  # what each option highlights in the clue
+    "definition": ("definition",),
+    "indicator": ("indicator",),
+    "fodder": ("fodder",),
+    "technique": ("indicator",),
+    "blocks": ("fodder",),
+}
+TELLS: dict[Action, tuple[str, ...]] = {  # and what the model may then talk about
+    "definition": ("definition",),
+    "indicator": ("indicator",),
+    "fodder": ("fodder",),
+    "technique": ("technique", "indicator"),
+    "blocks": ("technique", "indicator", "fodder"),
+}
+NO_LETTERS = ("double_definition", "cryptic_definition")  # no fodder, no indicator
+
+# Shown while the user waits. Never the letters or words being tested.
+PROGRESS = {
+    "find_anagrams": "testing an anagram…",
+    "check_hidden_word": "looking for hidden words…",
+    "reverse_letters": "reading letters backwards…",
+    "select_letters": "picking out letters…",
+    "check_answer": "checking that a word fits…",
+    "definition_answers": "looking through past clues…",
+    "synonyms": "opening the thesaurus…",
+    "abbreviations": "looking up abbreviations…",
+    "indicator_types": "weighing up an indicator…",
+    "verify_parse": "checking the whole parse…",
+}
+THINKING = "thinking…"
+SOLVING = "solving…"
+
+PRACTICE_START = (
+    "Here's one of mine, so I know exactly how it works. Have a go: type a guess, tell me your "
+    "theory, or ask about any part below."
+)
+SOLVED_START = (
+    "I've solved this one, and every step checks out. Type a guess, tell me your theory, or ask "
+    "about any part below."
+)
+UNSURE_START = (
+    "I've had a go at this, but I'm not certain how it works. Do you want my thoughts on what "
+    "each part could be? Or tell me yours first."
+)
+UNLOCKED = "That parse is proven: every step checks out. You can now ask about any part below."
+OUT_OF_QUOTA = (
+    "I've used up my allowance with the AI service for now. Your clue and our chat are safe: "
+    "try again in a few minutes, or tomorrow if it was today's allowance."
+)
+TROUBLE = "Something went wrong while I was thinking. Nothing is lost: please try that again."
+LEAK_FALLBACK = (
+    "I can't find a way to say that without giving the answer away. Try asking me about one "
+    "part of the clue, or tell me what you've worked out so far."
+)
+
+YES = re.compile(r"(yes|yeah|yep|yup|sure|ok|okay|go on|please)(,? please)?[.!]*", re.I)
+GIVE_UP = re.compile(
+    r"(i give up|reveal( it| the answer)?|(just )?(tell|show|give) me the answer"
+    r"|what('s| is) (the|your) (answer|best guess))( please)?[.!?]*",
+    re.I,
+)
+OFFER = re.compile(
+    r"\b(?:is it|it['’]?s|it is|must be|could it be|answer is|guess is)\b(.*)", re.I | re.S
+)
+NEGATIVE = re.compile(r"n['’]t\b|\bnot\b", re.I)
+
+
+class InvalidInputError(ValueError):
+    """The user asked for something that can't be done; the message is for them."""
+
+
+@dataclass(frozen=True)
+class Shown:
+    """One message for the chat. notice: a fact from code. tutor: the model's words,
+    `tentative` when nothing about the clue is proven. error: the model was unavailable."""
+
+    kind: Literal["notice", "tutor", "error"]
+    text: str
+    tentative: bool = False
+
+
+@dataclass
+class Session:
+    """One clue being worked on."""
+
+    clue: str
+    enumeration: str
+    pattern: str | None = None  # crossing letters, '?' for unknown, one per letter
+    practice: int | None = None  # position in practice_clues()
+    worksheet: Worksheet | None = None  # proven if `known`, else the best rough parse
+    verdict: Verdict | None = None
+    known: bool = False
+    started: bool = False
+    thoughts_given: bool = False
+    finished: bool = False  # solved, or the answer shown
+    recapped: bool = False
+    given: set[int] = field(default_factory=set)  # positions of letters given as hints
+    shown: set[Part] = field(default_factory=set)  # parts highlighted so far
+    told: set[str] = field(default_factory=set)  # parts the user has asked to be told
+    said: list[str] = field(default_factory=list)  # everything the user typed
+    history: list[Message] = field(default_factory=list)
+    progress: str = ""
+    id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    @property
+    def answer(self) -> str:
+        return normalize_answer(self.worksheet.answer) if self.worksheet else ""
+
+    def named(self) -> bool:
+        """Has the user typed the answer themselves?"""
+        return any(leaks(self.answer, text) for text in self.said)
+
+    def secret(self) -> bool:
+        """Must the answer be kept back?"""
+        return not self.finished and not self.named()
+
+    def finish(self) -> None:
+        self.finished = True
+        self.shown = {"definition", "indicator", "fodder"}
+
+    def cells(self) -> list[str]:
+        """The answer boxes: "" where the letter is not known yet."""
+        if self.finished:
+            return list(self.answer)
+        slots = self.pattern or "?" * sum(enumeration_lengths(self.enumeration))
+        return [
+            self.answer[i] if i in self.given else c.replace("?", "") for i, c in enumerate(slots)
+        ]
+
+    def options(self) -> list[Action]:
+        """The buttons to show: only what this clue has, and only when it is certain."""
+        if not self.started:
+            return ["start"]
+        if not self.known or not self.worksheet:
+            unproven: dict[Action, bool] = {
+                "thoughts": not self.thoughts_given and not self.finished,
+                "best_guess": self.worksheet is not None and not self.finished,
+                "recap": self.finished and not self.recapped,
+            }
+            return [action for action, offer in unproven.items() if offer]
+        steps = [s for s in self.worksheet.wordplay if s.mechanism not in NO_LETTERS]
+        parts: dict[Action, bool] = {
+            "definition": bool(self.worksheet.definitions),
+            "indicator": any(s.indicator for s in steps),
+            "fodder": bool(steps),
+            "technique": bool(self.worksheet.wordplay),
+            "blocks": len(steps) > 1 or any(s.mechanism == "charade" for s in steps),
+            "letter": not self.finished and self.cells().count("") > 1,
+            "reveal": not self.finished,
+            "recap": self.finished and not self.recapped,
+        }
+        return [action for action, offer in parts.items() if offer]
+
+    def state(self) -> dict[str, Any]:
+        """What the page may know: never the answer before it is out."""
+        found = highlights(self.clue, self.worksheet) if self.worksheet else {}
+        return {
+            "id": self.id,
+            "practice": self.practice,
+            "words": self.clue.split(),
+            "enumeration": self.enumeration,
+            "lengths": enumeration_lengths(self.enumeration),
+            "cells": self.cells(),
+            "known": self.known,
+            "finished": self.finished,
+            "options": [{"id": o, "label": LABELS[o]} for o in self.options()],
+            "highlights": {part: found[part] for part in found if part in self.shown},
+        }
+
+
+@dataclass
+class Tutor:
+    llm: LLMClient
+    dictionary: Dictionary
+    lexicon_path: Path | None = None  # None: the default one
+    sessions: dict[str, Session] = field(default_factory=dict)
+
+    # --- starting a clue ---
+
+    def practice(self, seen: Collection[int] = ()) -> Session:
+        """The first built-in clue not in `seen`; when all are, start again."""
+        clues = practice_clues()
+        number = next((i for i in range(len(clues)) if i not in seen), 0)
+        chosen = clues[number]
+        return self._add(
+            Session(
+                chosen.clue,
+                chosen.enumeration,
+                practice=number,
+                worksheet=chosen.worksheet,
+                known=True,
+            )
+        )
+
+    def own_clue(self, clue: str, enumeration: str, pattern: str = "") -> Session:
+        """The user's clue, not yet solved. InvalidInputError says what is wrong with it."""
+        clue, enumeration = " ".join(clue.split()), enumeration.strip()
+        if pasted := re.search(r"\s*\(([\d\s,\-–]+)\)$", clue):  # "Senator arranged crime (7)"
+            clue, enumeration = clue[: pasted.start()], enumeration or pasted[1]
+        if not re.search(r"[A-Za-z]", clue) or len(clue) > MAX_CLUE_CHARS:
+            raise InvalidInputError(f"Please type a clue of up to {MAX_CLUE_CHARS} characters.")
+        if not re.match(ENUMERATION, enumeration, re.ASCII):
+            raise InvalidInputError("The length should look like 7, or 3,4 for two words.")
+        enumeration = re.sub(r"[()\s]", "", enumeration)
+        lengths = enumeration_lengths(enumeration)
+        total = sum(lengths)
+        if min(lengths) < 1 or total > MAX_LETTERS:
+            raise InvalidInputError(f"The answer should have between 1 and {MAX_LETTERS} letters.")
+        slots = re.sub(r"[_.]", "?", re.sub(r"[\s,\-]", "", pattern)).upper()
+        if slots and not (re.fullmatch(r"[A-Z?]+", slots) and len(slots) == total):
+            raise InvalidInputError(
+                f"The known letters should fill {total} places, with ? for a gap."
+            )
+        return self._add(Session(clue, enumeration, slots or None))
+
+    def _add(self, session: Session) -> Session:
+        while len(self.sessions) >= MAX_SESSIONS:
+            self.sessions.pop(next(iter(self.sessions)))
+        self.sessions[session.id] = session
+        return session
+
+    # --- one turn ---
+
+    def turn(self, session: Session, action: Action, text: str = "") -> list[Shown]:
+        """Do what the user asked and return the messages to show. The caller holds
+        `session.lock`. InvalidInputError: that action isn't available now."""
+        text = text.strip()
+        if action == "message":
+            action, text = _understand(session, text)
+        if action in ("message", "guess"):
+            if not session.started:
+                raise InvalidInputError("I haven't looked at this clue yet.")
+            if not text:
+                raise InvalidInputError("Please type something first.")
+            if action == "guess" and session.finished:
+                raise InvalidInputError("This clue is finished. Try another one.")
+        elif action not in session.options():
+            raise InvalidInputError("That isn't available for this clue right now.")
+
+        messages: list[Shown] = []
+        was_known = session.known
+        session.progress = SOLVING if action == "start" else THINKING
+        try:
+            with closing(Lexicon(self.lexicon_path)) as lexicon:
+                self._act(session, action, text, Toolbox(self.dictionary, lexicon), messages)
+        except RateLimitedError as exc:
+            logger.warning("out of quota: %s", exc)
+            messages.append(Shown("error", OUT_OF_QUOTA))
+        except LLMError as exc:
+            logger.warning("the model failed: %s", exc)
+            messages.append(Shown("error", TROUBLE))
+        finally:
+            session.progress = ""
+        if session.known and not was_known and action != "start":
+            messages.append(Shown("notice", UNLOCKED))
+            if session.named():
+                session.finish()
+        return messages
+
+    def _act(
+        self, session: Session, action: Action, text: str, toolbox: Toolbox, messages: list[Shown]
+    ) -> None:
+        def notice(fact: str) -> None:
+            messages.append(Shown("notice", fact))
+
+        def tutor(said: str, instruction: str, tools: Toolbox | None = None) -> None:
+            reply = self._reply(session, said, instruction, tools)
+            messages.append(Shown("tutor", reply, tentative=not session.known))
+
+        def finish(said: str) -> None:
+            session.finish()
+            instruction = prompts.ASKED["recap" if session.known else "unproven_recap"]
+            tutor(said, instruction.format(answer=session.answer))
+            session.recapped = True
+
+        if action == "start":
+            messages.append(self._start(session, toolbox))
+        elif action == "reveal":
+            notice(f"The answer is {session.answer}.")
+            finish("Show me the answer.")
+        elif action == "best_guess":
+            notice(f"My best guess is {session.answer}. It fits, but I can't prove it.")
+            finish("Show me your best guess.")
+        elif action == "recap":  # when the first one failed
+            finish("Recap the clue for me.")
+        elif action == "guess":
+            guess, size = normalize_answer(text), len(session.cells())
+            session.said.append(text)
+            said = f"My guess: {guess}"
+            if len(guess) != size:
+                notice(f"That has {len(guess)} letters, and the answer has {size}.")
+            elif guess == session.answer:
+                notice(
+                    f"Yes, {guess} is right."
+                    if session.known
+                    else f"{guess} fits, and I had it too, but I can't prove it."
+                )
+                finish(said)
+            elif session.known:
+                notice(f"It's not {guess}.")
+                tutor(said, prompts.ASKED["wrong_guess"].format(guess=guess), toolbox)
+            else:
+                tutor(said, prompts.ASKED["untested_guess"].format(guess=guess), toolbox)
+        elif action == "message":
+            session.said.append(text)
+            tutor(text, _checked(session, text), toolbox)
+        elif action == "thoughts":
+            tutor("Yes, share your thoughts.", prompts.ASKED["thoughts"], toolbox)
+            session.thoughts_given = True
+        elif action == "letter":
+            position = session.cells().index("")
+            letter = session.answer[position]
+            session.given.add(position)
+            notice(f"Letter {position + 1} is {letter}.")
+            instruction = prompts.ASKED["letter"].format(position=position + 1, letter=letter)
+            tutor("Give me a letter.", instruction)
+        else:
+            session.shown.update(SHOWS[action])
+            session.told.update(TELLS[action])
+            tutor(f"Tell me about the {LABELS[action].lower()}.", prompts.ASKED[action])
+
+    def _start(self, session: Session, toolbox: Toolbox) -> Shown:
+        """Practice clues are known already; the user's own clue is solved first."""
+        opening = PRACTICE_START
+        if not session.known:
+
+            def progress(step: Step) -> None:
+                session.progress = PROGRESS.get(step.tool, SOLVING)
+
+            solved = Solver(self.llm, toolbox, on_step=progress).solve(
+                session.clue, session.enumeration, pattern=session.pattern
+            )
+            logger.info("solve: %d tokens (tier %s)", solved.usage.total_tokens, solved.tier)
+            # "unsure" means the answer doesn't even fit: nothing worth passing on.
+            if solved.verdict and solved.verdict.status != "unsure":
+                session.worksheet, session.verdict = solved.worksheet, solved.verdict
+                session.known = solved.verdict.status == "confirmed"
+            opening = SOLVED_START if session.known else UNSURE_START
+        session.started = True
+        session.history.append({"role": "assistant", "content": opening})
+        return Shown("tutor", opening)
+
+    # --- talking to the model ---
+
+    def _reply(self, session: Session, said: str, instruction: str, toolbox: Toolbox | None) -> str:
+        """The model's reply, after any tool calls, checked for the answer."""
+        began, tokens = time.monotonic(), 0
+        judging = toolbox is not None or not session.known
+        system = prompts.system_prompt(
+            session.clue,
+            session.enumeration,
+            session.pattern,
+            session.worksheet,
+            session.verdict,
+            known=session.known,
+            secret=session.secret(),
+        )
+        if session.known and session.worksheet and session.secret():
+            instruction += "\n" + prompts.untold(session.worksheet, session.told)
+        if not session.known:
+            instruction += "\n" + prompts.UNPROVEN
+        messages: list[Message] = [
+            {"role": "system", "content": system},
+            *session.history[-HISTORY:],
+            {"role": "user", "content": said},
+            {"role": "system", "content": instruction},
+        ]
+
+        def ask(tools: list[dict[str, Any]] | None = None) -> Completion:
+            nonlocal tokens
+            # Explaining a known part is easy; judging their idea or an unknown parse is not.
+            effort: Effort = "medium" if judging else "low"
+            reply = self.llm.complete(messages, tools=tools, max_tokens=MAX_TOKENS, effort=effort)
+            tokens += reply.usage.total_tokens
+            return reply
+
+        def words() -> str:
+            """A reply without tools. Now and then one comes back empty: ask once more."""
+            for _ in range(2):
+                try:
+                    if text := _plain(ask().content):
+                        return text
+                except InvalidToolCallError:
+                    pass
+                messages.append({"role": "system", "content": prompts.IN_WORDS})
+            raise LLMError("the model replied with nothing")
+
+        text = ""
+        if toolbox is not None:
+            self._add_verify(session, toolbox)
+            text = self._use_tools(session, messages, toolbox, ask)
+        text = text or words()
+        if session.secret() and leaks(session.answer, text):
+            logger.info("the reply gave the answer away: asking for another wording")
+            messages.append({"role": "assistant", "content": text})
+            messages.append({"role": "system", "content": prompts.REWORD})
+            text = words()
+            if leaks(session.answer, text):
+                logger.warning("the second wording gave it away too: showing the fallback")
+                text = LEAK_FALLBACK
+        logger.info("turn: %d tokens, %.1fs", tokens, time.monotonic() - began)
+        session.history += [
+            {"role": "user", "content": said[:MAX_HISTORY_CHARS]},
+            {"role": "assistant", "content": text[:MAX_HISTORY_CHARS]},
+        ]
+        return text
+
+    def _use_tools(
+        self,
+        session: Session,
+        messages: list[Message],
+        toolbox: Toolbox,
+        ask: Callable[[list[dict[str, Any]]], Completion],
+    ) -> str:
+        """Let the model call tools until it answers in words; "" if it never does."""
+        for _ in range(MAX_ROUNDS):
+            try:
+                reply = ask(toolbox.specs())
+            except InvalidToolCallError:
+                messages.append({"role": "user", "content": "Use only the tools provided."})
+                continue
+            if not reply.tool_calls:
+                return _plain(reply.content)
+            messages.append(reply.as_message())
+            for call in reply.tool_calls:
+                session.progress = PROGRESS.get(call.name, THINKING)
+                result = toolbox.run(call.name, call.arguments)[:MAX_RESULT_CHARS]
+                messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
+            session.progress = THINKING
+        messages.append({"role": "system", "content": prompts.IN_WORDS})
+        return ""
+
+    def _add_verify(self, session: Session, toolbox: Toolbox) -> None:
+        """Give the model `verify` for this clue. A confirmed parse becomes the known one."""
+
+        def verify_parse(**worksheet: Any) -> dict[str, Any]:
+            sheet = Worksheet.model_validate(worksheet)
+            verdict = verify(
+                sheet,
+                session.clue,
+                session.enumeration,
+                toolbox.dictionary,
+                pattern=session.pattern,
+                lexicon=toolbox.lexicon,
+            )
+            confirmed = verdict.status == "confirmed"
+            if confirmed and not session.known:
+                if verdict.answer != session.answer:
+                    session.finished = False  # what they were shown was another answer
+                session.worksheet, session.verdict, session.known = sheet, verdict, True
+            result: dict[str, Any] = {
+                "status": verdict.status,
+                "problems": [f"{c.name}: {c.detail}" for c in verdict.checks if not c.passed],
+            }
+            if confirmed:
+                result["note"] = prompts.NOT_NAMED if session.secret() else prompts.NAMED_ALREADY
+            return result
+
+        toolbox.tools["verify_parse"] = Tool(
+            "verify_parse", prompts.VERIFY_PARSE, WORKSHEET_SCHEMA, verify_parse
+        )
+
+
+def _understand(session: Session, text: str) -> tuple[Action, str]:
+    """Typed text that plainly means a button or a guess is treated as one."""
+    options = session.options()
+    if "thoughts" in options and YES.fullmatch(text):
+        return "thoughts", ""
+    if GIVE_UP.fullmatch(text):
+        if "reveal" in options:
+            return "reveal", ""
+        if "best_guess" in options:
+            return "best_guess", ""
+    if session.answer and not session.finished and _offers(session.answer, text):
+        return "guess", session.answer
+    return "message", text
+
+
+def _offers(answer: str, text: str) -> bool:
+    """Is the user proposing the answer ("Carpet?", "I think it's car pet"), rather than
+    only mentioning it?"""
+    if normalize_answer(text) == answer:
+        return True
+    offer = OFFER.search(text)
+    return (
+        offer is not None
+        and not NEGATIVE.search(text)
+        and normalize_answer(offer[1]).startswith(answer)
+        and leaks(answer, offer[1])
+    )
+
+
+def _checked(session: Session, text: str) -> str:
+    """The instruction for a typed message, with what code knows about it."""
+    if session.finished or not session.answer:
+        return prompts.REPLY
+    has_answer = leaks(session.answer, text)
+    if session.known:
+        return prompts.HAS_ANSWER if has_answer else prompts.NO_ANSWER
+    return prompts.HAS_ROUGH_ANSWER if has_answer else prompts.REPLY
+
+
+def _plain(text: str) -> str:
+    """The page shows plain text: drop markdown emphasis and invisible characters."""
+    text = re.sub(r"[*`]", "", text)
+    return "".join(c for c in text if unicodedata.category(c) != "Cf").strip()

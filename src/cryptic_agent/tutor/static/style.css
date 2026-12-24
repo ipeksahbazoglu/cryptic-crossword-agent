@@ -1,0 +1,226 @@
+/* Every colour is here, named by its job: a new scheme is a change to this block only.
+   light-dark(a, b): a in the light theme, b in the dark one, following the system. */
+:root {
+  color-scheme: light dark;
+
+  --background: light-dark(#ffffff, #0d1433);
+  --ink: light-dark(#10163a, #eef0ff);
+  --muted: light-dark(#4d5580, #b3bdf0);
+  --line: light-dark(#10163a, #8c9be8);
+  --soft: light-dark(#dfe5ff, #1c2860); /* the controls, quiet boxes */
+  --band: light-dark(#2447e6, #2a45c4); /* full-width bands */
+  --on-band: #ffffff;
+  --accent: light-dark(#2447e6, #2a45c4); /* the main button */
+  --on-accent: #ffffff;
+  --warning: light-dark(#b92a14, #ff8a70);
+  --focus: light-dark(#d9341a, #ff8a70);
+  --focus-on-band: #ffc9bd;
+  --field: light-dark(#ffffff, #0d1433);
+
+  /* The answer boxes sit on the band. */
+  --cell: #ffffff;
+  --cell-given: #dfe5ff;
+  --on-cell: #10163a;
+
+  /* The parts of a clue, on the band and in its legend. */
+  --definition: #ffc9bd;
+  --indicator: #ffe48f;
+  --fodder: #c4f0dc;
+  --on-part: #10163a;
+
+  --sans: Archivo, "Helvetica Neue", Arial, sans-serif;
+  --gutter: max(16px, calc((100vw - 860px) / 2), 5vw);
+}
+
+* { box-sizing: border-box; min-width: 0; }
+[hidden] { display: none !important; }
+
+body {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  margin: 0;
+  color: var(--ink);
+  background: var(--background);
+  font: 1rem/1.55 var(--sans);
+  overflow-x: clip;
+}
+
+h1, h2, h3, p { margin: 0; }
+h1, h2, h3 { font-weight: 800; line-height: 1.1; letter-spacing: -0.015em; text-wrap: balance; }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.band { padding-inline: var(--gutter); color: var(--on-band); background: var(--band); }
+
+/* --- buttons and fields --- */
+
+button {
+  min-height: 44px;
+  padding: 8px 15px;
+  color: inherit;
+  background: transparent;
+  border: 2px solid currentcolor;
+  border-radius: 3px;
+  font: 600 1rem/1.2 var(--sans);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+button:hover:not(:disabled) { color: var(--background); background: var(--ink); border-color: var(--ink); }
+.band button:hover:not(:disabled) { color: var(--band); background: var(--on-band); border-color: var(--on-band); }
+button.primary { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
+button:disabled { opacity: 0.45; cursor: default; }
+
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.band :focus-visible { outline-color: var(--focus-on-band); }
+
+input, textarea {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  color: var(--ink);
+  background: var(--field);
+  border: 2px solid var(--line);
+  border-radius: 3px;
+  font: 1rem/1.4 var(--sans);
+}
+textarea { resize: vertical; }
+::placeholder { color: var(--muted); opacity: 1; }
+label { display: block; margin-bottom: 4px; font-weight: 600; }
+
+/* --- start --- */
+
+.masthead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 20px;
+  padding-block: 14px;
+}
+.masthead h1 { font-size: 1.4rem; }
+.masthead nav { display: flex; gap: 8px; }
+
+.hero { padding-block: clamp(20px, 4vw, 44px) clamp(28px, 5vw, 60px); }
+.hero h2 { font-size: clamp(2.1rem, 6vw, 3.2rem); }
+.hero p { max-width: 58ch; margin-top: 14px; font-size: 1.1rem; }
+
+.starts {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 20px;
+  align-items: start;
+  padding: clamp(28px, 4vw, 48px) var(--gutter) 0;
+}
+.box { padding: 20px; border: 2px solid var(--line); border-radius: 4px; }
+.box h3 { margin-bottom: 6px; font-size: 1.35rem; }
+.box > p { margin-bottom: 18px; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 14px 0 18px; }
+.pair > div { display: flex; flex-direction: column; justify-content: flex-end; }
+.start-error { min-height: 1.55em; padding: 16px var(--gutter) 40px; color: var(--warning); font-weight: 600; }
+
+/* --- the clue --- */
+
+main, #session { display: flex; flex: 1; flex-direction: column; }
+.clue-band { position: sticky; top: 0; z-index: 2; padding-block: 14px 20px; }
+.clue { margin-bottom: 10px; font-size: clamp(1.45rem, 5vw, 2.4rem); font-weight: 800; line-height: 1.35; letter-spacing: -0.015em; }
+.clue .length { font-weight: 400; }
+
+.word { padding: 0.02em 0.16em; border-radius: 3px; transition: background 0.5s, color 0.5s; }
+/* A different underline each, so the parts differ without colour too. */
+.definition, .indicator, .fodder {
+  color: var(--on-part);
+  text-decoration-line: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.18em;
+}
+.definition { background: var(--definition); text-decoration-style: double; }
+.indicator { background: var(--indicator); text-decoration-style: wavy; }
+.fodder { background: var(--fodder); text-decoration-style: dashed; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 0 0 14px; padding: 0; list-style: none; font-size: 0.95rem; }
+.legend:empty { display: none; }
+.legend span { padding: 2px 7px; border-radius: 3px; font-weight: 600; }
+
+#answer-form { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.boxes { display: flex; flex-wrap: wrap; gap: 6px 0; }
+.boxes input {
+  width: 42px;
+  height: 44px;
+  margin-left: -2px;
+  padding: 0;
+  color: var(--on-cell);
+  background: var(--cell);
+  border-color: var(--on-cell);
+  border-radius: 0;
+  font: 800 1.3rem/1 var(--sans);
+  text-align: center;
+  text-transform: uppercase;
+  transition: background 0.4s;
+}
+.boxes input.word-start { margin-left: 12px; }
+.boxes input:first-child { margin-left: 0; }
+.boxes input:read-only { background: var(--cell-given); }
+.boxes input:focus-visible { position: relative; z-index: 1; outline-offset: 0; }
+
+/* --- chat --- */
+
+.talk { flex: 1; padding: 26px var(--gutter); }
+.chat { display: flex; flex-direction: column; gap: 14px; }
+.bubble {
+  max-width: min(90%, 62ch);
+  padding: 12px 16px;
+  border: 2px solid var(--line);
+  border-radius: 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  animation: arrive 0.3s ease-out;
+}
+.bubble.tutor { align-self: flex-start; }
+.bubble.tentative { border-style: dashed; }
+.bubble.user { align-self: flex-end; color: var(--on-band); background: var(--band); border-color: var(--band); }
+.bubble.notice { align-self: stretch; max-width: none; background: var(--soft); border-color: var(--soft); font-size: 1.2rem; font-weight: 800; line-height: 1.3; }
+.bubble.error { align-self: flex-start; border-color: var(--warning); }
+.tag { display: block; margin-bottom: 4px; color: var(--muted); font-size: 0.9rem; font-weight: 600; }
+
+.progress { margin-top: 16px; color: var(--muted); font-weight: 600; }
+.progress::before {
+  content: "";
+  display: inline-block;
+  width: 0.7em;
+  height: 0.7em;
+  margin-right: 0.6em;
+  background: currentcolor;
+  animation: pulse 0.9s ease-in-out infinite alternate;
+}
+
+.controls { position: sticky; bottom: 0; padding: 14px var(--gutter); background: var(--soft); }
+.options { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.options:empty { display: none; }
+.message-form { display: flex; gap: 8px; }
+
+@keyframes arrive { from { opacity: 0; transform: translateY(6px); } }
+@keyframes pulse { from { opacity: 0.2; } }
+
+@media (max-width: 640px) {
+  .starts { grid-template-columns: minmax(0, 1fr); }
+  .options { gap: 6px; }
+  .options button { padding: 6px 10px; font-size: 0.92rem; }
+  .boxes input { width: 34px; height: 40px; min-height: 40px; }
+}
+
+/* Too short a window to keep the clue and the controls pinned at once. */
+@media (max-height: 540px) {
+  .clue-band { position: static; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before { animation: none !important; transition: none !important; }
+}

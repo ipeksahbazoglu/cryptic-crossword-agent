@@ -72,6 +72,23 @@ uv run cryptic-agent eval --n 30 --seed 42 --since 2023-01-01
 Three notebooks in `demos/` walk through it (run `uv sync --group demo` first):
 the data, the agent solving clues step by step, and where the tokens go.
 
+## Learn with the tutor
+
+```bash
+uv run cryptic-agent chat        # then open http://127.0.0.1:8000  (--port to change it)
+```
+
+A chat in your browser that helps you solve a clue instead of solving it for you. Take a
+practice clue, or type your own. When the explanation is known, you choose what to be told:
+the definition, the indicator, the fodder, a letter, and so on, and the words light up in the
+clue. When it isn't, the tutor says so and offers its thoughts. You can type a guess, a
+question or a theory at any time.
+
+The AI model does the reasoning and the talking, and calls the same tools as the solver to
+test ideas. Code checks each reply for the answer before you see it, so it isn't given away
+early. It needs the lexicon and a Groq key; a reply costs roughly 700 to 8,000 tokens. Chats
+are kept in memory only.
+
 ## Use it from Claude (MCP)
 
 `cryptic-agent mcp` serves the solver's tools over the

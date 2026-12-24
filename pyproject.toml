@@ -8,6 +8,7 @@ authors = [
 requires-python = ">=3.13"
 dependencies = [
     "beautifulsoup4>=4.15.0",
+    "fastapi>=0.168.4",
     "groq>=1.7.0",
     "jsonschema>=4.26.0",
     "markdownify>=1.2.3",
@@ -15,6 +16,7 @@ dependencies = [
     "pydantic>=2.13.5",
     "python-dotenv>=1.2.1",
     "requests>=2.32.5",
+    "uvicorn>=0.54.0",
 ]
 
 [project.scripts]
