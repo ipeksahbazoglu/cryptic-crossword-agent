@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cryptic tutor map</title>
+<meta name="claude:search" content="A visual explainer of a cryptic crossword tutor. Step through how a chat message travels between the page, server, language model, tools and answer check, then see the planned database tables with one clue followed through them. Blue and white crossword look. Also known as an architecture diagram, sequence diagram or entity relationship diagram.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0d1433);--ink:light-dark(#10163a,#eef0ff);--blue:light-dark(#2447e6,#2a45c4);--soft:light-dark(#dfe5ff,#1c2860);--hot:light-dark(#d9341a,#ff8a70);--line:light-dark(#10163a,#8c9be8)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Archivo,"Helvetica Neue",Arial,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,60px) max(16px,calc((100vw - 1160px)/2),5vw)}
+.blue{background:var(--blue);color:#fff}.soft{background:var(--soft)}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(32px,5vw,50px);line-height:1.05;font-weight:800;text-wrap:balance}
+h2{font-size:clamp(26px,3.6vw,36px);line-height:1.1;font-weight:800;margin-bottom:10px;text-wrap:balance}
+.lead{max-width:66ch;margin:12px 0 22px}
+.tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}
+button{font:600 16px/1.2 inherit;font-family:inherit;min-height:44px;padding:8px 15px;border:2px solid #fff;background:transparent;color:#fff;cursor:pointer;border-radius:3px}
+button[aria-pressed=true],button.go{background:#fff;color:#10163a}button:disabled{opacity:.45;cursor:default}
+button:focus-visible{outline:3px solid #ff9c86;outline-offset:2px}
+.stage{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;align-items:center}
+figure{margin:0}svg{display:block;width:100%;height:auto;max-width:520px;margin:auto}
+svg text{font:700 15px Archivo,Arial,sans-serif;text-anchor:middle}svg .s{font-weight:400;font-size:12.5px}
+#flow rect{fill:#fff;stroke:#10163a;stroke-width:2}#flow text{fill:#10163a}
+#flow .on rect{fill:#ffc9bd;stroke-width:4}#flow line{stroke:#a9b8ff;stroke-width:2}#flow #act{stroke:#fff;stroke-width:5}
+.say{background:#fff;color:#10163a;padding:22px;border-radius:4px;min-height:290px;display:flex;flex-direction:column;gap:12px}
+.say h3{font-size:21px;line-height:1.2}.say blockquote{margin:0;padding:12px 14px;background:#dfe5ff;border-radius:3px;overflow-wrap:anywhere}
+.nav{display:flex;gap:8px;align-items:center;margin-top:14px;flex-wrap:wrap}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.path{border:2px solid var(--line);border-radius:4px;padding:20px;background:var(--bg)}
+.path h3{font-size:21px;margin-bottom:6px}.chips{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+.chips span{border:2px solid var(--line);padding:4px 10px;font-weight:600;border-radius:3px}
+#er rect{fill:var(--bg);stroke:var(--line);stroke-width:2}#er text{fill:var(--ink)}#er line,#er path{stroke:var(--line);stroke-width:2;fill:none}#er .s{fill:var(--ink)}
+.er{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:28px;align-items:center;margin-bottom:28px}
+.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+.card{border:2px solid var(--line);border-radius:4px;overflow:hidden;background:var(--bg)}
+.card h3{background:var(--blue);color:#fff;padding:9px 14px;font-size:18px}.card p{padding:10px 14px 4px;font-size:15px}
+table{width:100%;border-collapse:collapse;font-size:14.5px;table-layout:fixed}td{padding:6px 14px;border-top:1px solid light-dark(#cbd3f5,#33407f);vertical-align:top;overflow-wrap:anywhere}
+td:first-child{font-weight:600;width:42%;padding-right:4px}.fk td{color:var(--hot);font-weight:600}
+.match{background:var(--hot);color:light-dark(#fff,#10163a);font-weight:600}
+.steps{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;list-style:none;margin:18px 0 0;padding:0}
+.steps li{background:var(--bg);border:2px solid var(--line);padding:14px;border-radius:3px;font-size:15px}.steps b{display:block;font-size:17px;line-height:1.2;margin-bottom:6px}
+.note{font-size:15px;margin-top:16px;max-width:70ch}
+@media(max-width:860px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.steps{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:640px){.stage,.two,.er,.cards{grid-template-columns:minmax(0,1fr)}.say{min-height:0}}
+</style></head><body>
+
+<section class="band blue">
+<h1>How your message travels</h1>
+<p class="lead">The LLM does the thinking. Code does the letter work, and stops the answer slipping out early. Pick a situation and step through it.</p>
+<div class="tabs" id="tabs"></div>
+<div class="stage">
+<figure><svg id="flow" viewBox="0 0 400 470" role="img" aria-label="Your page sends messages to the chat server, which asks the LLM. The LLM uses tools. Its reply passes an answer check before it reaches your page. The server saves the session.">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#fff"/></marker></defs>
+<g id="lines"></g><line id="act" marker-end="url(#ar)"/><g id="nodes"></g></svg></figure>
+<div><div class="say" aria-live="polite"><h3 id="t"></h3><p id="d"></p><blockquote id="q"></blockquote></div>
+<div class="nav"><button id="back">Back</button><button id="next" class="go">Next step</button><span id="n"></span></div></div>
+</div></section>
+
+<section class="band">
+<h2>One question decides what you see: is the parse known?</h2>
+<p class="lead">A parse is the full explanation of a clue: which words are the definition, which are the wordplay, and how they make the answer.</p>
+<div class="two">
+<div class="path"><h3>Known</h3><p>Every practice clue, plus your own clue when the solver confirms it.</p><div class="chips"><span>Definition</span><span>Indicator</span><span>Fodder</span><span>Technique</span><span>Building blocks</span><span>A letter</span><span>Reveal</span></div><p>You choose what to see. The LLM explains it and the words light up in the clue.</p></div>
+<div class="path"><h3>Not known</h3><p>Your own clue, when the solver has only a guess or nothing.</p><div class="chips"><span>Do you want my thoughts on what each part could be?</span></div><p>The LLM says “could be” and gives its reasons. If you crack the clue together and the parse is confirmed, the options appear.</p></div>
+</div></section>
+
+<section class="band soft">
+<h2>Six tables, all hanging off the clue</h2>
+<p class="lead">This is the proposed database. It isn’t built yet: the first version of the chat keeps sessions in memory.</p>
+<div class="er">
+<figure><svg id="er" viewBox="0 0 400 400" role="img" aria-label="One post has many clues. A clue has parses and sessions. A parse has clue facts. A session uses one parse and has many events.">
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker></defs>
+<line x1="200" y1="58" x2="200" y2="106" marker-end="url(#a2)"/><text class="s" x="252" y="87">has many</text>
+<line x1="160" y1="156" x2="100" y2="216" marker-end="url(#a2)"/><text class="s" x="76" y="188">explained by</text>
+<line x1="240" y1="156" x2="300" y2="216" marker-end="url(#a2)"/><text class="s" x="322" y="188">played in</text>
+<line x1="86" y1="268" x2="86" y2="336" marker-end="url(#a2)"/><text class="s" x="136" y="307">split into</text>
+<line x1="314" y1="268" x2="314" y2="336" marker-end="url(#a2)"/><text class="s" x="262" y="307">made of</text>
+<line x1="156" y1="243" x2="242" y2="243" marker-end="url(#a2)"/><text class="s" x="199" y="234">used by</text>
+<g id="ern"></g></svg></figure>
+<div><h3>Read it from the top</h3><p>A blog <b>post</b> explains a whole crossword, so it holds many <b>clues</b>. Each clue gets a <b>parse</b>, which is split into small searchable <b>facts</b>.</p><p style="margin-top:12px">When you play a clue, that’s a <b>session</b>. Every message, tap and guess in it is an <b>event</b>.</p><p style="margin-top:12px">A clue counts as “seen” once it has a session, so practice can pick one that has none.</p></div></div>
+<p class="lead">Below, one made-up clue is followed through all six tables: <b>Senator arranged crime (7)</b>. Rows in red point to another table.</p>
+<div class="cards" id="cards"></div></section>
+
+<section class="band">
+<h2>Memory is two facts that match</h2>
+<p class="lead">You solved the clue on the left last week. Today you’re on the one on the right. The database finds a fact they share and gives it to the LLM.</p>
+<div class="two" id="mem"></div>
+<p class="note"><b>The tutor can then say:</b> “Remember <i>Listen, arranged for quiet</i>? <i>Arranged</i> did a particular job there. Could it be doing the same here?”</p></section>
+
+<section class="band blue">
+<h2>Each week, new clues become practice clues</h2>
+<ol class="steps" style="color:var(--ink)"><li><b>Fetch</b>New blog posts are downloaded into posts.</li><li><b>Split</b>Code pulls out each clue, answer and explanation.</li><li><b>Read</b>The LLM turns the explanation into a parse.</li><li><b>Check</b>Code checks that the letters build the answer.</li><li><b>Ready</b>The clue joins the practice pool.</li></ol>
+<p class="note">The reference library of 660,000 past clues, synonyms and abbreviations stays in its own SQLite file. The LLM’s tools look things up there. It holds nothing about you.</p></section>
+
+<script>
+{
+const $=i=>document.getElementById(i);
+const N={you:[130,14,'Your page','browser'],srv:[8,150,'Chat server','keeps track'],chk:[252,150,'Answer check','code'],llm:[130,282,'LLM','thinks and talks'],db:[8,402,'Session','what happened'],tool:[252,402,'Tools','letters, lookups']};
+const E={'you-srv':[165,74,105,146],'srv-llm':[110,212,160,278],'llm-tool':[240,344,295,398],'llm-chk':[240,278,290,212],'chk-you':[295,146,235,74],'srv-db':[60,212,60,398]};
+const S={
+'Tap a hint':[
+['you','srv','You tap Indicator','The parse is known, so the option buttons are showing.','Senator arranged crime (7)'],
+['srv','llm','The server asks the LLM','It sends the clue, the full parse, the chat so far and your tap. The LLM knows the answer so it can teach well.','Explain the indicator. Don’t give the answer away.'],
+['llm','chk','The LLM writes a reply','Before you see it, code looks for the answer in the text.','“Look at arranged. What might it ask you to do to the word beside it?”'],
+['chk','you','The reply reaches you','No answer in it, so it goes through. The word lights up in the clue.','Senator [arranged] crime'],
+['srv','db','The session is updated','The tap and reply are recorded for your recap.','event: option_tap, indicator']],
+'Share an idea':[
+['you','srv','You type a theory','You can type anything at any time.','“Is it an anagram of senator?”'],
+['srv','llm','The LLM reads it','It works out what you’re claiming and how to test it.','User thinks: anagram, fodder is senator'],
+['llm','tool','It calls a tool','LLMs are bad at shuffling letters, so code does it.','find_anagrams("senator", 7)'],
+['tool','llm','The result comes back','The LLM now reasons with real evidence. You never see this raw result.','A real word fits, and it matches the known answer.'],
+['llm','chk','The LLM replies','Code checks that the reply doesn’t name the answer.','“Yes, that works. Now, which word is left over for the definition?”'],
+['chk','you','You get the reply','You’re closer, and the answer is still yours to find.','“Yes, that works…”']],
+'My own clue':[
+['you','srv','You type in a new clue','Nobody has explained this one to us.','Clue, number of letters, any letters you have'],
+['srv','llm','The solver runs first','The LLM works out a possible parse.','What could the definition and wordplay be?'],
+['llm','tool','Code tests the parse','Do the letters work? Has the definition been used this way before?','verify(parse)'],
+['tool','llm','It isn’t certain','The parse fits but isn’t proven, so the option buttons stay hidden. Had it been confirmed, they would appear here.','Result: pencilled'],
+['llm','chk','The tutor is honest','It offers its thinking and doesn’t pretend to know.','“I’m not certain about this one. Do you want my thoughts on what each part could be?”'],
+['chk','you','You choose','Say yes, and you work on it together.','“Crime could be the definition, as it sits at the end…”']],
+'The LLM slips':[
+['llm','chk','The reply gives it away','The LLM named the answer by mistake.','“Rearrange senator to get TREASON.”'],
+['chk','llm','Code sends it back','The answer check found the word and asks for a new version.','Reword this without the answer.'],
+['llm','chk','The LLM tries again','The new reply is checked too. If it slips twice, you get a safe standard reply.','“Try rearranging the letters of senator.”'],
+['chk','you','You see only the safe one','The first reply never reached your page.','“Try rearranging the letters of senator.”']]};
+$('lines').innerHTML=Object.values(E).map(([a,b,c,d])=>`<line x1="${a}" y1="${b}" x2="${c}" y2="${d}"/>`).join('');
+$('nodes').innerHTML=Object.entries(N).map(([k,[x,y,a,b]])=>`<g id="n-${k}"><rect x="${x}" y="${y}" width="140" height="58" rx="3"/><text x="${x+70}" y="${y+25}">${a}</text><text class="s" x="${x+70}" y="${y+44}">${b}</text></g>`).join('');
+let cur='Tap a hint',i=0;
+$('tabs').innerHTML=Object.keys(S).map(k=>`<button data-k="${k}">${k}</button>`).join('');
+const draw=()=>{const s=S[cur],[f,to,t,d,q]=s[i];
+$('t').textContent=t;$('d').textContent=d;$('q').textContent=q;$('n').textContent=`Step ${i+1} of ${s.length}`;
+$('back').disabled=i===0;$('next').textContent=i===s.length-1?'Start again':'Next step';
+for(const k in N)$('n-'+k).classList.toggle('on',k===f||k===to);
+let e=E[f+'-'+to];if(!e){const r=E[to+'-'+f];e=[r[2],r[3],r[0],r[1]]}
+['x1','y1','x2','y2'].forEach((a,j)=>$('act').setAttribute(a,e[j]));
+for(const b of $('tabs').children)b.setAttribute('aria-pressed',b.dataset.k===cur)};
+$('tabs').onclick=e=>{const k=e.target.dataset.k;if(k){cur=k;i=0;draw()}};
+$('next').onclick=()=>{i=(i+1)%S[cur].length;draw()};$('back').onclick=()=>{i--;draw()};draw();
+
+$('ern').innerHTML=[['posts',130,8],['clues',130,108],['parses',16,218],['sessions',244,218],['clue_facts',16,338],['session_events',244,338]].map(([n,x,y])=>`<rect x="${x}" y="${y}" width="140" height="50" rx="3"/><text x="${x+70}" y="${y+30}">${n}</text>`).join('');
+const T=[
+['posts','One blog page about one crossword.',[['id','812'],['url','the blog address'],['published_at','14 Dec 2026'],['body','the page’s text']]],
+['clues','One clue, from a blog or typed by you.',[['id','5001'],['post_id','812, or empty if it’s yours',1],['text','Senator arranged crime'],['enumeration','7'],['answer','TREASON, or empty'],['explanation','the blogger’s words, never shown']]],
+['parses','One full explanation of a clue. A clue can have several tries.',[['id','9001'],['clue_id','5001',1],['worksheet','the whole parse, as JSON'],['made_by','blogger, solver or you + tutor'],['status','known, pencilled or unsure']]],
+['clue_facts','The parse cut into small pieces, so memory can search them.',[['id','20002'],['parse_id','9001',1],['role','indicator'],['phrase','arranged'],['value','anagram'],['checked_by','blogger, code or LLM']]],
+['sessions','One go at one clue.',[['id','301'],['clue_id','5001',1],['parse_id','9001',1],['mode','practice or own clue'],['state','playing, solved, revealed or left'],['started_at','24 Dec, 13:05']]],
+['session_events','Everything that happened, in order.',[['id','7003'],['session_id','301',1],['seq','3'],['kind','message, tap, guess, tool or reveal'],['payload','{"option": "indicator"}'],['tokens','what the reply cost']]]];
+$('cards').innerHTML=T.map(([n,d,r])=>`<div class="card"><h3>${n}</h3><p>${d}</p><table><tbody>${r.map(([a,b,f])=>`<tr${f?' class="fk"':''}><td>${a}</td><td>${b}</td></tr>`).join('')}</tbody></table></div>`).join('');
+const M=[['Last week: Listen, arranged for quiet (6)',[['definition','quiet → SILENT'],['indicator','arranged → anagram',1],['fodder','listen → SILENT']]],['Today: Senator arranged crime (7)',[['definition','crime → TREASON'],['indicator','arranged → anagram',1],['fodder','senator → TREASON']]]];
+$('mem').innerHTML=M.map(([h,r])=>`<div class="card"><h3>${h}</h3><table><tbody>${r.map(([a,b,m])=>`<tr${m?' class="match"':''}><td>${a}</td><td>${b}</td></tr>`).join('')}</tbody></table></div>`).join('');
+}
+</script></body></html>
