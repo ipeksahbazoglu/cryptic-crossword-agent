@@ -43,6 +43,7 @@ td:first-child{font-weight:600;width:42%;padding-right:4px}.fk td{color:var(--ho
 .note{font-size:15px;margin-top:16px;max-width:70ch}
 @media(max-width:860px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.steps{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:640px){.stage,.two,.er,.cards{grid-template-columns:minmax(0,1fr)}.say{min-height:0}}
+.hb{display:grid;grid-template-columns:minmax(0,130px) minmax(0,1fr);gap:4px 16px;align-items:center;margin-bottom:12px}.hb b{font-size:17px}.hb div{background:var(--bg);border:2px solid var(--line);height:34px}.hb i{display:block;height:100%;background:var(--blue)}.hb.w i{background:var(--hot)}.hb span{grid-column:2;font-size:15px}
 </style></head><body>
 
 <section class="band blue">
@@ -67,7 +68,7 @@ td:first-child{font-weight:600;width:42%;padding-right:4px}.fk td{color:var(--ho
 
 <section class="band soft">
 <h2>Six tables, all hanging off the clue</h2>
-<p class="lead">This is the proposed database. It isn’t built yet: the first version of the chat keeps sessions in memory.</p>
+<p class="lead">This is the database. The chat saves every session in it; blog posts aren’t fetched into it yet.</p>
 <div class="er">
 <figure><svg id="er" viewBox="0 0 400 400" role="img" aria-label="One post has many clues. A clue has parses and sessions. A parse has clue facts. A session uses one parse and has many events.">
 <defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker></defs>
@@ -78,7 +79,7 @@ td:first-child{font-weight:600;width:42%;padding-right:4px}.fk td{color:var(--ho
 <line x1="314" y1="268" x2="314" y2="336" marker-end="url(#a2)"/><text class="s" x="262" y="307">made of</text>
 <line x1="156" y1="243" x2="242" y2="243" marker-end="url(#a2)"/><text class="s" x="199" y="234">used by</text>
 <g id="ern"></g></svg></figure>
-<div><h3>Read it from the top</h3><p>A blog <b>post</b> explains a whole crossword, so it holds many <b>clues</b>. Each clue gets a <b>parse</b>, which is split into small searchable <b>facts</b>.</p><p style="margin-top:12px">When you play a clue, that’s a <b>session</b>. Every message, tap and guess in it is an <b>event</b>.</p><p style="margin-top:12px">A clue counts as “seen” once it has a session, so practice can pick one that has none.</p></div></div>
+<div><h3>Read it from the top</h3><p>A blog <b>post</b> explains a whole crossword, so it holds many <b>clues</b>. Each clue gets a <b>parse</b>, which is split into small searchable <b>facts</b>.</p><p style="margin-top:12px">When you play a clue, that’s a <b>session</b>. Every message, tap and guess in it is an <b>event</b>.</p><p style="margin-top:12px">Practice picks clues you haven’t played; only opening one doesn’t count. One you revealed or left can come back after two weeks; one you solved never does.</p></div></div>
 <p class="lead">Below, one made-up clue is followed through all six tables: <b>Senator arranged crime (7)</b>. Rows in red point to another table.</p>
 <div class="cards" id="cards"></div></section>
 
@@ -87,6 +88,12 @@ td:first-child{font-weight:600;width:42%;padding-right:4px}.fk td{color:var(--ho
 <p class="lead">You solved the clue on the left last week. Today you’re on the one on the right. The database finds a fact they share and gives it to the LLM.</p>
 <div class="two" id="mem"></div>
 <p class="note"><b>The tutor can then say:</b> “Remember <i>Listen, arranged for quiet</i>? <i>Arranged</i> did a particular job there. Could it be doing the same here?”</p></section>
+
+<section class="band soft">
+<h2>What you find hard is a simple count</h2>
+<p class="lead">No LLM needed. Each session records the hints you used, and each clue’s technique is known, so the database can count how often you needed help spotting the indicator.</p>
+<div id="hard"></div>
+<p class="note">Made-up numbers. A technique counts only once you’ve played five clues of it. Practice then offers more of your weakest: here, containers.</p></section>
 
 <section class="band blue">
 <h2>Each week, new clues become practice clues</h2>
@@ -144,9 +151,10 @@ const T=[
 ['clues','One clue, from a blog or typed by you.',[['id','5001'],['post_id','812, or empty if it’s yours',1],['text','Senator arranged crime'],['enumeration','7'],['answer','TREASON, or empty'],['explanation','the blogger’s words, never shown']]],
 ['parses','One full explanation of a clue. A clue can have several tries.',[['id','9001'],['clue_id','5001',1],['worksheet','the whole parse, as JSON'],['made_by','blogger, solver or you + tutor'],['status','known, pencilled or unsure']]],
 ['clue_facts','The parse cut into small pieces, so memory can search them.',[['id','20002'],['parse_id','9001',1],['role','indicator'],['phrase','arranged'],['value','anagram'],['checked_by','blogger, code or LLM']]],
-['sessions','One go at one clue.',[['id','301'],['clue_id','5001',1],['parse_id','9001',1],['mode','practice or own clue'],['state','playing, solved, revealed or left'],['started_at','24 Dec, 13:05']]],
-['session_events','Everything that happened, in order.',[['id','7003'],['session_id','301',1],['seq','3'],['kind','message, tap, guess, tool or reveal'],['payload','{"option": "indicator"}'],['tokens','what the reply cost']]]];
+['sessions','One go at one clue.',[['id','301'],['clue_id','5001',1],['parse_id','9001',1],['mode','practice or own clue'],['state','opened, playing, solved, revealed or left'],['hints_used','indicator, a letter'],['wrong_guesses','1'],['started_at','24 Dec, 13:05']]],
+['session_events','Everything that happened, in order. Deleted after 3 months; the session above stays.',[['id','7003'],['session_id','301',1],['seq','3'],['kind','message, tap, guess, tool or reveal'],['payload','{"option": "indicator"}'],['tokens','what the reply cost']]]];
 $('cards').innerHTML=T.map(([n,d,r])=>`<div class="card"><h3>${n}</h3><p>${d}</p><table><tbody>${r.map(([a,b,f])=>`<tr${f?' class="fk"':''}><td>${a}</td><td>${b}</td></tr>`).join('')}</tbody></table></div>`).join('');
+$('hard').innerHTML=[['Containers',4,6],['Charades',2,6],['Hidden words',1,5],['Anagrams',1,8]].map(([n,a,b],i)=>`<div class="hb${i?'':' w'}"><b>${n}</b><div><i style="width:${a/b*100}%"></i></div><span>needed the indicator in ${a} of ${b} clues</span></div>`).join('');
 const M=[['Last week: Listen, arranged for quiet (6)',[['definition','quiet → SILENT'],['indicator','arranged → anagram',1],['fodder','listen → SILENT']]],['Today: Senator arranged crime (7)',[['definition','crime → TREASON'],['indicator','arranged → anagram',1],['fodder','senator → TREASON']]]];
 $('mem').innerHTML=M.map(([h,r])=>`<div class="card"><h3>${h}</h3><table><tbody>${r.map(([a,b,m])=>`<tr${m?' class="match"':''}><td>${a}</td><td>${b}</td></tr>`).join('')}</tbody></table></div>`).join('');
 }

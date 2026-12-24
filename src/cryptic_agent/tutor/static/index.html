@@ -14,10 +14,22 @@
       <nav aria-label="Start a clue">
         <button type="button" id="new-practice">Practice</button>
         <button type="button" id="new-own">My own clue</button>
+        <button type="button" id="show-stats">Your progress</button>
       </nav>
     </header>
 
     <main>
+      <p id="warning" class="warning" role="alert" hidden></p>
+
+      <section id="stats" hidden>
+        <div class="band hero">
+          <h2 id="stats-title" tabindex="-1">Your progress</h2>
+          <p>How each kind of wordplay has gone. A clue counts once, however often you play it.</p>
+          <button type="button" id="back" hidden>Back to your clue</button>
+        </div>
+        <div id="stats-list" class="stats-list"></div>
+      </section>
+
       <section id="welcome">
         <div class="band hero">
           <h2>What are we solving?</h2>

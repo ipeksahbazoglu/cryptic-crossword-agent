@@ -42,6 +42,7 @@ from cryptic_agent.scraper.client import MAX_PER_PAGE, CategoryNotFoundError, Wo
 from cryptic_agent.scraper.scrape import output_path, scrape_category
 from cryptic_agent.tools.dictionary import Dictionary, DictionaryNotFoundError
 from cryptic_agent.tutor.chat import Tutor
+from cryptic_agent.tutor.store import Store, StoreError, connect_store
 from cryptic_agent.tutor.web import create_app
 
 Handler = Callable[[argparse.Namespace], int]
@@ -234,9 +235,26 @@ def _chat(args: argparse.Namespace) -> int:
     except (LexiconNotFoundError, DictionaryNotFoundError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    app = create_app(Tutor(GroqClient(), dictionary))
+    llm = GroqClient()
+    store, warning = connect_store(config.database_url())
+    if warning:
+        print(f"warning: {warning}", file=sys.stderr)
+    app = create_app(Tutor(llm, dictionary, store=store, warning=warning))
     print(f"Cryptic clue tutor: http://127.0.0.1:{args.port}  (Ctrl+C to stop)", flush=True)
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+    return 0
+
+
+def _db(args: argparse.Namespace) -> int:
+    store = Store(config.database_url())
+    try:
+        if args.action == "migrate":
+            print(f"applied: {', '.join(store.migrate()) or 'nothing, already up to date'}")
+        else:
+            print(f"deleted {store.prune()} events from chats over 3 months old")
+    except StoreError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     return 0
 
 
@@ -299,6 +317,14 @@ def build_parser() -> argparse.ArgumentParser:
     chat = subparsers.add_parser("chat", help="Open the clue tutor: a chat in your browser.")
     chat.add_argument("--port", type=int, default=8000, help="Local port (default: 8000).")
     chat.set_defaults(handler=_chat)
+
+    db = subparsers.add_parser("db", help="Set up or tidy the tutor's Postgres database.")
+    db.add_argument(
+        "action",
+        choices=["migrate", "prune"],
+        help="migrate: create or update the tables. prune: delete chats over 3 months old.",
+    )
+    db.set_defaults(handler=_db)
 
     evaluate = subparsers.add_parser("eval", help="Score the solver on real scraped clues.")
     evaluate.add_argument("--n", type=int, default=50, help="Number of clues to solve.")

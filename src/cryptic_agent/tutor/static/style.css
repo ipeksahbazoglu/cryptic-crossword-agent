@@ -95,6 +95,26 @@ textarea { resize: vertical; }
 ::placeholder { color: var(--muted); opacity: 1; }
 label { display: block; margin-bottom: 4px; font-weight: 600; }
 
+/* --- the warning and progress --- */
+
+.warning { padding: 12px var(--gutter); color: var(--warning); background: var(--soft); font-weight: 600; }
+.controls .warning { margin-bottom: 10px; padding: 0; }
+
+.stats-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  gap: 20px;
+  align-items: start;
+  padding: clamp(28px, 4vw, 48px) var(--gutter) 40px;
+}
+#back { margin-top: 18px; }
+.stat { margin-top: 10px; }
+.stat span { font-size: 0.95rem; }
+.bar { height: 16px; margin-top: 4px; border: 2px solid var(--line); }
+.bar i { display: block; height: 100%; background: var(--muted); }
+.stat.good .bar i { background: var(--band); }
+.stat.hard .bar i { background: var(--warning); }
+
 /* --- start --- */
 
 .masthead {

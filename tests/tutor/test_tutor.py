@@ -4,7 +4,7 @@ import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import pytest
 from fastapi.testclient import TestClient
@@ -73,16 +73,16 @@ class Page:
         self.state: dict[str, Any] = {}
         self.messages: list[dict[str, Any]] = []
 
-    def practice(self, seen: list[int] | None = None) -> "Page":
+    def practice(self, seen: list[int] | None = None) -> Self:
         self.state = self.http.post("/api/practice", json={"seen": seen or []}).json()
         return self.turn("start")
 
-    def own(self, clue: str = "Senator arranged wrongdoing", enumeration: str = "7") -> "Page":
+    def own(self, clue: str = "Senator arranged wrongdoing", enumeration: str = "7") -> Self:
         response = self.http.post("/api/clue", json={"clue": clue, "enumeration": enumeration})
         self.state = response.json()
         return self.turn("start")
 
-    def turn(self, action: str, text: str = "") -> "Page":
+    def turn(self, action: str, text: str = "") -> Self:
         response = self.http.post(
             f"/api/sessions/{self.state['id']}/turn", json={"action": action, "text": text}
         )
@@ -90,7 +90,7 @@ class Page:
         self.messages, self.state = response.json()["messages"], response.json()["state"]
         return self
 
-    def replies(self, *replies: Completion | Exception) -> "Page":
+    def replies(self, *replies: Completion | Exception) -> Self:
         self.llm.replies.extend(replies)
         return self
 

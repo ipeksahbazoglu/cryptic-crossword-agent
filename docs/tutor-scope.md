@@ -62,6 +62,16 @@ calling tools to test ideas. The session ends with a recap of the full parse.
 - Memory: when a clue shares a technique, indicator, definition or part with one the user has
   seen, the LLM is given that earlier clue and can mention it. Exact matches, no embeddings.
 
+- Chats: messages and events are deleted 3 months after the session was last used. The session
+  itself stays (clue, result, hints used, wrong guesses), because memory and the counts need it.
+- Practice: never a clue the user solved. One they revealed or left can return after 2 weeks.
+  Opening a clue isn't playing it: it stays unplayed (behind those opened longer ago), and
+  neither it nor the clue being played is counted.
+- Struggles are counted by code, not judged by the LLM: for each technique, how many clues were
+  played, solved without help, needed the indicator, and were revealed. Shown as a share of the
+  clues played, and only after 5 clues of that technique. A step without an indicator never
+  counts as needing one. Practice leans towards the weakest: the larger of needed and revealed.
+
 ## Solver (done)
 
 PRs #23, #24, #25, #27 and #28. Tier 0, right / wrong: 446 / 0 (seen) and 513 / 0 (held out).
@@ -74,7 +84,8 @@ measured: tiers 1 and 2 under these rules.
    server, sessions in memory, a few invented practice clues.
 2. Tutor eval: scripted conversations scored for leaks, false certainty and usefulness.
 3. Explanations to parses by LLM, with a measured sample.
-4. Postgres, weekly update, practice pool, saved sessions.
+4. Postgres, weekly update, practice pool, saved sessions. Built so far: the database, saved
+   sessions, practice choice from the built-in clues, struggle counts and pruning.
 5. Richer visuals: animated anagrams and building blocks.
 6. Memory.
 7. The tutor as MCP tools.
