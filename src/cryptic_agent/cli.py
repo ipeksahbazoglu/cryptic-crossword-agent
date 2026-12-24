@@ -14,6 +14,7 @@ from datetime import date
 from pathlib import Path
 
 import requests
+import uvicorn
 from dotenv import find_dotenv, load_dotenv
 
 from cryptic_agent import config
@@ -40,6 +41,8 @@ from cryptic_agent.mcp_server import serve
 from cryptic_agent.scraper.client import MAX_PER_PAGE, CategoryNotFoundError, WordPressClient
 from cryptic_agent.scraper.scrape import output_path, scrape_category
 from cryptic_agent.tools.dictionary import Dictionary, DictionaryNotFoundError
+from cryptic_agent.tutor.chat import Tutor
+from cryptic_agent.tutor.web import create_app
 
 Handler = Callable[[argparse.Namespace], int]
 
@@ -224,6 +227,19 @@ def _mcp(args: argparse.Namespace) -> int:
     return 0
 
 
+def _chat(args: argparse.Namespace) -> int:
+    try:
+        dictionary = Dictionary.load()
+        Lexicon().close()  # each turn opens its own: fail now if it isn't built
+    except (LexiconNotFoundError, DictionaryNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    app = create_app(Tutor(GroqClient(), dictionary))
+    print(f"Cryptic clue tutor: http://127.0.0.1:{args.port}  (Ctrl+C to stop)", flush=True)
+    uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cryptic-agent",
@@ -279,6 +295,10 @@ def build_parser() -> argparse.ArgumentParser:
         "mcp", help="Serve the solver's tools to Claude or another MCP client (stdio)."
     )
     mcp.set_defaults(handler=_mcp)
+
+    chat = subparsers.add_parser("chat", help="Open the clue tutor: a chat in your browser.")
+    chat.add_argument("--port", type=int, default=8000, help="Local port (default: 8000).")
+    chat.set_defaults(handler=_chat)
 
     evaluate = subparsers.add_parser("eval", help="Score the solver on real scraped clues.")
     evaluate.add_argument("--n", type=int, default=50, help="Number of clues to solve.")

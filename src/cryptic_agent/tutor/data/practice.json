@@ -1,0 +1,233 @@
+[
+  {
+    "clue": "Little glass balls from muddled rambles",
+    "enumeration": "7",
+    "worksheet": {
+      "answer": "MARBLES",
+      "definitions": [
+        {
+          "text": "Little glass balls",
+          "position": "start"
+        }
+      ],
+      "wordplay": [
+        {
+          "mechanism": "anagram",
+          "indicator": "muddled",
+          "fodder": "rambles",
+          "produces": "MARBLES",
+          "explanation": "'Muddled' says to rearrange the letters of 'rambles'."
+        }
+      ],
+      "link_words": [
+        "from"
+      ],
+      "confidence": "confirmed",
+      "alternatives": []
+    }
+  },
+  {
+    "clue": "Stale monkfish hiding yellow fruit",
+    "enumeration": "5",
+    "worksheet": {
+      "answer": "LEMON",
+      "definitions": [
+        {
+          "text": "yellow fruit",
+          "position": "end"
+        }
+      ],
+      "wordplay": [
+        {
+          "mechanism": "hidden_word",
+          "indicator": "hiding",
+          "fodder": "Stale monkfish",
+          "produces": "LEMON",
+          "explanation": "The answer runs across the gap: the last two letters of 'Stale', then the first three of 'monkfish'."
+        }
+      ],
+      "link_words": [],
+      "confidence": "confirmed",
+      "alternatives": []
+    }
+  },
+  {
+    "clue": "Goat with trophy is a yellow flower",
+    "enumeration": "9",
+    "worksheet": {
+      "answer": "BUTTERCUP",
+      "definitions": [
+        {
+          "text": "a yellow flower",
+          "position": "end"
+        }
+      ],
+      "wordplay": [
+        {
+          "mechanism": "charade",
+          "indicator": null,
+          "fodder": "Goat",
+          "produces": "BUTTER",
+          "explanation": "A goat butts things, so jokingly it is a butter."
+        },
+        {
+          "mechanism": "charade",
+          "indicator": null,
+          "fodder": "trophy",
+          "produces": "CUP",
+          "explanation": "A cup is a trophy."
+        }
+      ],
+      "link_words": [
+        "with",
+        "is"
+      ],
+      "confidence": "confirmed",
+      "alternatives": []
+    }
+  },
+  {
+    "clue": "Keep turning for a quick look",
+    "enumeration": "4",
+    "worksheet": {
+      "answer": "PEEK",
+      "definitions": [
+        {
+          "text": "a quick look",
+          "position": "end"
+        }
+      ],
+      "wordplay": [
+        {
+          "mechanism": "reversal",
+          "indicator": "turning",
+          "fodder": "Keep",
+          "produces": "PEEK",
+          "explanation": "'Turning' says to write 'Keep' backwards."
+        }
+      ],
+      "link_words": [
+        "for"
+      ],
+      "confidence": "confirmed",
+      "alternatives": []
+    }
+  },
+  {
+    "clue": "Clover loses head for sweetheart",
+    "enumeration": "5",
+    "worksheet": {
+      "answer": "LOVER",
+      "definitions": [
+        {
+          "text": "sweetheart",
+          "position": "end"
+        }
+      ],
+      "wordplay": [
+        {
+          "mechanism": "deletion",
+          "indicator": "loses head",
+          "fodder": "Clover",
+          "produces": "LOVER",
+          "explanation": "'Loses head' says to drop the first letter of 'Clover'."
+        }
+      ],
+      "link_words": [
+        "for"
+      ],
+      "confidence": "confirmed",
+      "alternatives": []
+    }
+  },
+  {
+    "clue": "Fiend hugging right companion",
+    "enumeration": "6",
+    "worksheet": {
+      "answer": "FRIEND",
+      "definitions": [
+        {
+          "text": "companion",
+          "position": "end"
+        }
+      ],
+      "wordplay": [
+        {
+          "mechanism": "other",
+          "indicator": null,
+          "fodder": "right",
+          "produces": "R",
+          "explanation": "R is the usual abbreviation for right."
+        },
+        {
+          "mechanism": "container",
+          "indicator": "hugging",
+          "fodder": "Fiend",
+          "produces": "FIEND",
+          "explanation": "'Hugging' says that 'Fiend' goes around the R: F + R + IEND."
+        }
+      ],
+      "link_words": [],
+      "confidence": "confirmed",
+      "alternatives": []
+    }
+  },
+  {
+    "clue": "Starts to sample nuts and crunchy kale for a light bite",
+    "enumeration": "5",
+    "worksheet": {
+      "answer": "SNACK",
+      "definitions": [
+        {
+          "text": "a light bite",
+          "position": "end"
+        }
+      ],
+      "wordplay": [
+        {
+          "mechanism": "acrostic",
+          "indicator": "Starts to",
+          "fodder": "sample nuts and crunchy kale",
+          "produces": "SNACK",
+          "explanation": "'Starts to' says to take the first letter of each word."
+        }
+      ],
+      "link_words": [
+        "for"
+      ],
+      "confidence": "confirmed",
+      "alternatives": []
+    }
+  },
+  {
+    "clue": "Wading bird is a heavy lifter",
+    "enumeration": "5",
+    "worksheet": {
+      "answer": "CRANE",
+      "definitions": [
+        {
+          "text": "Wading bird",
+          "position": "start"
+        },
+        {
+          "text": "a heavy lifter",
+          "position": "end"
+        }
+      ],
+      "wordplay": [
+        {
+          "mechanism": "double_definition",
+          "indicator": null,
+          "fodder": "",
+          "produces": "CRANE",
+          "explanation": "Two meanings of one word: a long-legged bird, and a machine on a building site."
+        }
+      ],
+      "link_words": [
+        "is"
+      ],
+      "confidence": "confirmed",
+      "alternatives": []
+    }
+  }
+]

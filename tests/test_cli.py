@@ -23,7 +23,7 @@ def test_help_lists_all_commands(capsys: pytest.CaptureFixture[str]) -> None:
 
     assert exc_info.value.code == 0
     out = capsys.readouterr().out
-    for command in ("scrape", "ingest", "solve", "eval"):
+    for command in ("scrape", "ingest", "solve", "chat", "eval"):
         assert command in out
 
 
@@ -134,3 +134,12 @@ def test_eval_runs_with_different_settings_get_different_files() -> None:
 
     assert len(names) == 6  # no two runs share a results file
     assert name("--name", "mine", "--no-fast-pass") == "mine"
+
+
+def test_chat_without_data_is_explained(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(config.DATA_DIR_ENV_VAR, str(tmp_path / "empty"))
+
+    assert cli.main(["chat"]) == 2
+    assert "ingest" in capsys.readouterr().err
