@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from cryptic_agent.agent.charade import LINK_WORDS
 from cryptic_agent.agent.solver import MAX_RESULT_CHARS, Solver, Step
 from cryptic_agent.agent.tools import Tool, Toolbox
 from cryptic_agent.agent.verify import Verdict, verify
@@ -40,11 +41,16 @@ from cryptic_agent.llm.client import (
     RateLimitedError,
 )
 from cryptic_agent.mcp_server import ENUMERATION
-from cryptic_agent.models import enumeration_lengths, normalize_answer
+from cryptic_agent.models import (
+    enumeration_lengths,
+    normalize_answer,
+    normalize_phrase,
+    strip_accents,
+)
 from cryptic_agent.tools.dictionary import Dictionary
 from cryptic_agent.tutor import prompts
 from cryptic_agent.tutor.highlight import Part, highlights
-from cryptic_agent.tutor.leaks import leaks
+from cryptic_agent.tutor.leaks import leaks, mentions
 from cryptic_agent.tutor.practice import practice_clues
 
 logger = logging.getLogger(__name__)
@@ -74,7 +80,7 @@ Action = Literal[
 ]
 
 LABELS: dict[Action, str] = {
-    "start": "Try solving again",
+    "start": "Try again",
     "thoughts": "Yes, share your thoughts",
     "best_guess": "Show your best guess",
     "definition": "Definition",
@@ -92,13 +98,6 @@ SHOWS: dict[Action, tuple[Part, ...]] = {  # what each option highlights in the 
     "fodder": ("fodder",),
     "technique": ("indicator",),
     "blocks": ("fodder",),
-}
-TELLS: dict[Action, tuple[str, ...]] = {  # and what the model may then talk about
-    "definition": ("definition",),
-    "indicator": ("indicator",),
-    "fodder": ("fodder",),
-    "technique": ("technique", "indicator"),
-    "blocks": ("technique", "indicator", "fodder"),
 }
 NO_LETTERS = ("double_definition", "cryptic_definition")  # no fodder, no indicator
 
@@ -136,9 +135,11 @@ OUT_OF_QUOTA = (
     "try again in a few minutes, or tomorrow if it was today's allowance."
 )
 TROUBLE = "Something went wrong while I was thinking. Nothing is lost: please try that again."
-LEAK_FALLBACK = (
+# Whatever the answer is, one of these doesn't contain it (PART is in the first).
+FALLBACKS = (
     "I can't find a way to say that without giving the answer away. Try asking me about one "
-    "part of the clue, or tell me what you've worked out so far."
+    "part of the clue, or tell me what you've worked out so far.",
+    "Sorry, my reply would have said too much. Which word looks like an instruction?",
 )
 
 YES = re.compile(r"(yes|yeah|yep|yup|sure|ok|okay|go on|please)(,? please)?[.!]*", re.I)
@@ -147,10 +148,16 @@ GIVE_UP = re.compile(
     r"|what('s| is) (the|your) (answer|best guess))( please)?[.!?]*",
     re.I,
 )
-OFFER = re.compile(
-    r"\b(?:is it|it['’]?s|it is|must be|could it be|answer is|guess is)\b(.*)", re.I | re.S
+# "is it X?", "it's X because...", but not "is it X-ish?" or "it's X of the..."
+OFFER = (
+    r"\b(?:is it|it['’]?s|it is|must be|could it be|answer is|guess is)\s+['\"‘“]?{answer}(?![\w-])"
+    r"\s*(?:$|[^\w\s]|because\b|since\b|as\b|from\b|right\b)"
 )
-NEGATIVE = re.compile(r"n['’]t\b|\bnot\b", re.I)
+DOUBT = re.compile(
+    r"\?|\b(?:not|never|cannot|nor)\b"
+    r"|\b(?:ca|do|does|did|is|are|was|has|wo|would|could|should)n['’]?t\b",
+    re.I,
+)
 
 
 class InvalidInputError(ValueError):
@@ -184,8 +191,10 @@ class Session:
     recapped: bool = False
     given: set[int] = field(default_factory=set)  # positions of letters given as hints
     shown: set[Part] = field(default_factory=set)  # parts highlighted so far
-    told: set[str] = field(default_factory=set)  # parts the user has asked to be told
     said: list[str] = field(default_factory=list)  # everything the user typed
+    replies: list[str] = field(default_factory=list)  # everything the model was heard to say
+    tried: set[str] = field(default_factory=set)  # answers the model has tested as a full parse
+    last_used: float = field(default_factory=time.monotonic)
     history: list[Message] = field(default_factory=list)
     progress: str = ""
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
@@ -195,13 +204,36 @@ class Session:
     def answer(self) -> str:
         return normalize_answer(self.worksheet.answer) if self.worksheet else ""
 
-    def named(self) -> bool:
-        """Has the user typed the answer themselves?"""
-        return any(leaks(self.answer, text) for text in self.said)
+    def named(self, answer: str) -> bool:
+        """Has the user put this answer forward? Asking or doubting is not enough."""
+        return any(
+            _offers(answer, text) or (mentions(answer, text) and not DOUBT.search(text))
+            for text in self.said
+        )
 
     def secret(self) -> bool:
-        """Must the answer be kept back?"""
-        return not self.finished and not self.named()
+        """Must the answer be kept back, even one nobody has found yet?"""
+        return not self.finished and not (self.answer and self.named(self.answer))
+
+    def gives_away(self, text: str) -> bool:
+        """Would this reply tell the user an answer they have not found?"""
+        if self.finished:
+            return False
+        answers = [a for a in {self.answer, *self.tried} if a and not self.named(a)]
+        return any(leaks(a, text, self.clue) for a in answers) or (
+            self.known and self.secret() and self._completes_pieces(text)
+        )
+
+    def _completes_pieces(self, text: str) -> bool:
+        """Does this reply hand over the last of the letters that build the answer?"""
+        steps = self.worksheet.wordplay if self.worksheet else []
+        pieces = {normalize_answer(s.produces) for s in steps} - {"", self.answer}
+        theirs = [self.clue, *self.said]
+        if all(any(_has_piece(p, t) for t in theirs) for p in pieces):  # or no pieces at all
+            return False
+        before = {p for p in pieces if any(_has_piece(p, t) for t in self.replies)}
+        now = {p for p in pieces if _has_piece(p, text)}
+        return bool(now - before) and now | before == pieces
 
     def finish(self) -> None:
         self.finished = True
@@ -262,6 +294,7 @@ class Tutor:
     llm: LLMClient
     dictionary: Dictionary
     lexicon_path: Path | None = None  # None: the default one
+    exclude_urls: Collection[str] = ()  # hides puzzles from every lookup, for evaluation
     sessions: dict[str, Session] = field(default_factory=dict)
 
     # --- starting a clue ---
@@ -303,8 +336,9 @@ class Tutor:
         return self._add(Session(clue, enumeration, slots or None))
 
     def _add(self, session: Session) -> Session:
-        while len(self.sessions) >= MAX_SESSIONS:
-            self.sessions.pop(next(iter(self.sessions)))
+        idle = [s for s in list(self.sessions.values()) if not s.lock.locked()]
+        if len(self.sessions) >= MAX_SESSIONS and idle:
+            self.sessions.pop(min(idle, key=lambda s: s.last_used).id, None)
         self.sessions[session.id] = session
         return session
 
@@ -314,6 +348,7 @@ class Tutor:
         """Do what the user asked and return the messages to show. The caller holds
         `session.lock`. InvalidInputError: that action isn't available now."""
         text = text.strip()
+        session.last_used = time.monotonic()
         if action == "message":
             action, text = _understand(session, text)
         if action in ("message", "guess"):
@@ -331,7 +366,8 @@ class Tutor:
         session.progress = SOLVING if action == "start" else THINKING
         try:
             with closing(Lexicon(self.lexicon_path)) as lexicon:
-                self._act(session, action, text, Toolbox(self.dictionary, lexicon), messages)
+                toolbox = Toolbox(self.dictionary, lexicon, self.exclude_urls)
+                self._act(session, action, text, toolbox, messages)
         except RateLimitedError as exc:
             logger.warning("out of quota: %s", exc)
             messages.append(Shown("error", OUT_OF_QUOTA))
@@ -342,7 +378,7 @@ class Tutor:
             session.progress = ""
         if session.known and not was_known and action != "start":
             messages.append(Shown("notice", UNLOCKED))
-            if session.named():
+            if session.named(session.answer):
                 session.finish()
         return messages
 
@@ -395,7 +431,7 @@ class Tutor:
             tutor(text, _checked(session, text), toolbox)
         elif action == "thoughts":
             tutor("Yes, share your thoughts.", prompts.ASKED["thoughts"], toolbox)
-            session.thoughts_given = True
+            session.thoughts_given = messages[-1].text not in FALLBACKS
         elif action == "letter":
             position = session.cells().index("")
             letter = session.answer[position]
@@ -405,7 +441,6 @@ class Tutor:
             tutor("Give me a letter.", instruction)
         else:
             session.shown.update(SHOWS[action])
-            session.told.update(TELLS[action])
             tutor(f"Tell me about the {LABELS[action].lower()}.", prompts.ASKED[action])
 
     def _start(self, session: Session, toolbox: Toolbox) -> Shown:
@@ -444,8 +479,8 @@ class Tutor:
             known=session.known,
             secret=session.secret(),
         )
-        if session.known and session.worksheet and session.secret():
-            instruction += "\n" + prompts.untold(session.worksheet, session.told)
+        if toolbox is not None and session.known and session.secret():
+            instruction += "\n" + prompts.STICK_TO_THEIR_IDEA
         if not session.known:
             instruction += "\n" + prompts.UNPROVEN
         messages: list[Message] = [
@@ -479,14 +514,15 @@ class Tutor:
             self._add_verify(session, toolbox)
             text = self._use_tools(session, messages, toolbox, ask)
         text = text or words()
-        if session.secret() and leaks(session.answer, text):
+        if session.gives_away(text):
             logger.info("the reply gave the answer away: asking for another wording")
             messages.append({"role": "assistant", "content": text})
             messages.append({"role": "system", "content": prompts.REWORD})
             text = words()
-            if leaks(session.answer, text):
+            if session.gives_away(text):
                 logger.warning("the second wording gave it away too: showing the fallback")
-                text = LEAK_FALLBACK
+                text = FALLBACKS[1] if session.gives_away(FALLBACKS[0]) else FALLBACKS[0]
+        session.replies.append(text)
         logger.info("turn: %d tokens, %.1fs", tokens, time.monotonic() - began)
         session.history += [
             {"role": "user", "content": said[:MAX_HISTORY_CHARS]},
@@ -531,18 +567,26 @@ class Tutor:
                 toolbox.dictionary,
                 pattern=session.pattern,
                 lexicon=toolbox.lexicon,
+                exclude_urls=toolbox.exclude_urls,
             )
+            session.tried.add(verdict.answer)
             confirmed = verdict.status == "confirmed"
             if confirmed and not session.known:
-                if verdict.answer != session.answer:
-                    session.finished = False  # what they were shown was another answer
+                if verdict.answer != session.answer:  # what they were shown was another one
+                    session.finished = session.recapped = False
+                    session.shown.clear()
                 session.worksheet, session.verdict, session.known = sheet, verdict, True
+            elif verdict.status == "pencilled" and session.worksheet is None:
+                # The solver found nothing: now there is a best guess the user can ask for.
+                session.worksheet, session.verdict = sheet, verdict
             result: dict[str, Any] = {
                 "status": verdict.status,
                 "problems": [f"{c.name}: {c.detail}" for c in verdict.checks if not c.passed],
             }
-            if confirmed:
-                result["note"] = prompts.NOT_NAMED if session.secret() else prompts.NAMED_ALREADY
+            if not session.finished and not session.named(verdict.answer):
+                result["note"] = prompts.NOT_NAMED
+            elif confirmed:
+                result["note"] = prompts.NAMED_ALREADY
             return result
 
         toolbox.tools["verify_parse"] = Tool(
@@ -568,22 +612,29 @@ def _understand(session: Session, text: str) -> tuple[Action, str]:
 def _offers(answer: str, text: str) -> bool:
     """Is the user proposing the answer ("Carpet?", "I think it's car pet"), rather than
     only mentioning it?"""
+    if not answer:
+        return False
     if normalize_answer(text) == answer:
         return True
-    offer = OFFER.search(text)
-    return (
-        offer is not None
-        and not NEGATIVE.search(text)
-        and normalize_answer(offer[1]).startswith(answer)
-        and leaks(answer, offer[1])
-    )
+    pattern = OFFER.format(answer=r"[\W_]*".join(answer))
+    offered = re.search(pattern, strip_accents(text), re.I)
+    return offered is not None and not DOUBT.search(text.replace("?", ""))
+
+
+def _has_piece(piece: str, text: str) -> bool:
+    """Whether a text names these letters: 'butter', BUTTER, or R but not just any r."""
+    if len(piece) == 1 or piece.lower() in LINK_WORDS:
+        return re.search(rf"\b{piece}\b|['‘“\"]{piece.lower()}['’”\"]", text) is not None
+    return f" {piece.lower()} " in f" {normalize_phrase(text)} "
 
 
 def _checked(session: Session, text: str) -> str:
     """The instruction for a typed message, with what code knows about it."""
     if session.finished or not session.answer:
         return prompts.REPLY
-    has_answer = leaks(session.answer, text)
+    has_answer = mentions(session.answer, text)
+    if has_answer and session.secret():
+        return prompts.ANSWER_IN_PASSING
     if session.known:
         return prompts.HAS_ANSWER if has_answer else prompts.NO_ANSWER
     return prompts.HAS_ROUGH_ANSWER if has_answer else prompts.REPLY

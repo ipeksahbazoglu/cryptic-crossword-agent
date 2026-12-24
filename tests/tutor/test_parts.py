@@ -6,8 +6,9 @@ from cryptic_agent.agent.verify import verify
 from cryptic_agent.agent.worksheet import Worksheet
 from cryptic_agent.models import normalize_answer, normalize_phrase
 from cryptic_agent.tools.dictionary import Dictionary
+from cryptic_agent.tutor.chat import FALLBACKS
 from cryptic_agent.tutor.highlight import highlights
-from cryptic_agent.tutor.leaks import leaks
+from cryptic_agent.tutor.leaks import leaks, mentions
 from cryptic_agent.tutor.practice import PracticeClue, practice_clues
 
 
@@ -24,6 +25,12 @@ from cryptic_agent.tutor.practice import PracticeClue, practice_clues
         "It starts with C, then A, then R, then P, then E, then T",
         "look: s-CAR PET-al",
         "the word cárpet's origin",
+        "a 'car' and then, of course, a 'pet'",
+        "First C, then A. I put R next, then P, E, T.",
+        "The carpets were red.",
+        "a carpeted floor",
+        "TEPRAC, read backwards",
+        "t, e, p, r, a, c from the end",
     ],
 )
 def test_leak_is_caught(text: str) -> None:
@@ -35,7 +42,8 @@ def test_leak_is_caught(text: str) -> None:
     [
         ("TEN", "This often happens when you listen."),
         ("ERA", "There are several operas."),
-        ("CARPET", "The carpets were red."),  # another word
+        ("TEN", "The tenor was tense."),  # too short for other endings to mean anything
+        ("HISS", "This is his."),
         ("CARPET", "Starts with C, and the second part is a favourite animal."),
         ("TEA", "The first words are Take Each Apple."),  # quoting a clue
         ("", "nothing to keep secret"),
@@ -43,6 +51,44 @@ def test_leak_is_caught(text: str) -> None:
 )
 def test_harmless_text_is_not_a_leak(answer: str, text: str) -> None:
     assert not leaks(answer, text)
+
+
+@pytest.mark.parametrize(
+    ("answer", "text"),
+    [("MARBLES", "Think of a marble."), ("BOXES", "It's a box."), ("LEMON", "le-mons")],
+)
+def test_singular_and_plural_are_leaks(answer: str, text: str) -> None:
+    assert leaks(answer, text)
+
+
+@pytest.mark.parametrize(
+    ("answer", "text", "clue"),
+    [
+        ("PEEK", "Look at 'Keep', and turn it.", "Keep turning for a quick look"),  # backwards
+        ("LOVE", "'lovers' is the definition", "What lovers feel"),
+        ("BUTTERCUP", "'Goat' and 'trophy' are the ones.", "Goat with trophy is a yellow flower"),
+    ],
+)
+def test_words_of_the_clue_are_not_leaks(answer: str, text: str, clue: str) -> None:
+    assert not leaks(answer, text, clue)
+
+
+def test_quoted_pieces_join_up_around_clue_words() -> None:
+    text = "'Goat' is a joking 'butter', and 'trophy' a 'cup'."
+    assert leaks("BUTTERCUP", text, "Goat with trophy is a yellow flower")
+
+
+def test_what_the_user_types_is_matched_exactly() -> None:
+    assert mentions("LOVER", "maybe lover")
+    assert not mentions("LOVER", "maybe lovers")
+
+
+def test_no_answer_is_in_both_fallbacks() -> None:
+    first, second = FALLBACKS
+    words = normalize_phrase(first).split()
+    runs = {"".join(words[i:j]) for i in range(len(words)) for j in range(i + 1, i + 4)}
+    assert leaks("PART", first) and not leaks("PART", second)
+    assert not [r for r in runs if leaks(r, first) and leaks(r, second)]
 
 
 def sheet(definition: tuple[str, str], *steps: tuple[str, str | None, str]) -> Worksheet:

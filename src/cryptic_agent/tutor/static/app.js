@@ -176,7 +176,7 @@ async function open(started) {
   $("boxes").replaceChildren();
   draw();
   $("options").replaceChildren(); // nothing to ask about until it has started
-  await turn("start");
+  if (!(await turn("start"))) draw(); // the server didn't answer: show "Try again"
 }
 
 async function startPractice() {

@@ -2,7 +2,6 @@
 what it must not give away, and what the user just asked for."""
 
 import json
-from collections.abc import Collection
 
 from cryptic_agent.agent.solver import WORKSHEET_GUIDE, clue_prompt
 from cryptic_agent.agent.verify import Verdict
@@ -30,8 +29,11 @@ can be stated plainly, in your own words.
 
 KEEP_SECRET = """\
 They have not solved it yet. Never write the answer, spell it, or put its pieces side by side.
-Give away only what they asked about: they choose what to be shown. If they want the answer,
-point them to the "{button}" button."""
+This goes for any answer you work out yourself too.
+Give away only what they asked about: they choose what to be shown."""
+REVEAL = 'If they want the answer, point them to the "Reveal" button.'
+BEST_GUESS = 'If they want the answer, point them to the "Show your best guess" button.'
+NO_GUESS_YET = "If they want the answer, say you don't have one you trust yet."
 
 ANSWER_IS_OUT = "They have seen the answer {answer}, so you can discuss it freely."
 
@@ -67,8 +69,9 @@ the next step without doing it for them.""",
 They asked which technique the clue uses. Name it, explain how it works in a sentence or two,
 with a tiny example of your own that isn't this clue, and what in this clue points to it.""",
     "blocks": """\
-They asked about the building blocks. Say how many there are, which clue words each comes from
-and how they fit together. Give the letters of one block at most.""",
+They asked about the building blocks. Say how many pieces there are and which clue words make each
+one. Explain how one of them is made, and give its letters if you like. For the rest, leave the
+letters for them to work out: never write those, nor what the pieces make together.""",
     "letter": """\
 They asked for a letter: letter {position} of the answer is {letter}, and they can see it.
 Say in a sentence or two where in the wordplay it comes from, or how to use it. Give no other
@@ -91,25 +94,34 @@ They have now seen the unproven answer {answer}. Give your best thoughts on the 
 say clearly that they are thoughts: what fits, and what you could not prove.""",
 }
 
-# Sent next to their message: a general rule in the system prompt was not enough, and a wrong
-# theory was answered with the whole parse.
-UNTOLD = """\
-They have not been told these parts: {parts}. Don't quote those words or name that technique
-unless their message asks about it or gets it right by itself. Confirm what they got right and
-nothing more. If a theory or guess is wrong, say why in one or two sentences, then stop or ask
-one open question, such as which word looks like an instruction."""
+# Sent next to their message. Listing the parts to keep quiet about put them in its mind: a
+# wrong theory was answered with the whole parse.
+STICK_TO_THEIR_IDEA = """\
+Talk only about the clue words and the technique in their message. Say whether that idea holds
+and why, in two sentences at most: if it is wrong, don't say what is right instead. Then end with
+a question that leaves the finding to them. If you must refer to anything else, say "another part
+of the clue" without saying which.
+For example, on the clue "Senator arranged crime":
+Them: Is it crime backwards?
+You: No, "crime" backwards doesn't make a word, and it has too few letters. The last word of a
+clue often has a different job: what might that be?"""
 
 UNPROVEN = """\
 Nothing here is proven, so word every idea as one: "could be", "perhaps", "my hunch". Never say a
-word "is" the indicator or that the wordplay "tells us" something."""
+word "is" the indicator or that the wordplay "tells us" something. For example,
+"'Senator' could be the fodder, because it has seven letters" is worded well."""
 
 REPLY = "Reply to them."
 # Code's comparison of a typed message with the answer, for the model.
 HAS_ANSWER = """\
 Reply to them. (Checked by code: their message contains the right answer. If they mean it as
 their answer, say it is right and ask them to enter it in the boxes.)"""
+ANSWER_IN_PASSING = """\
+Reply to them. (Checked by code: their message mentions the answer you are keeping back, but not
+as their answer. Don't confirm it, rule it out or repeat it: say they can test any answer in the
+boxes.)"""
 NO_ANSWER = """\
-Reply to them in 50 words at most. (Checked by code: the right answer is not in their message,
+Reply to them. (Checked by code: the right answer is not in their message,
 so any answer they suggest is wrong.)"""
 HAS_ROUGH_ANSWER = """\
 Reply to them. (Checked by code: their message contains the same answer as the rough parse. It
@@ -141,28 +153,12 @@ def system_prompt(
         if worksheet and verdict:
             problems = "; ".join(f"{c.name}: {c.detail}" for c in verdict.checks if not c.passed)
             parts.append(ROUGH_PARSE.format(parse=parse, problems=problems))
-    if worksheet and secret:
-        parts.append(KEEP_SECRET.format(button="Reveal" if known else "Show your best guess"))
+    if secret:
+        way_out = REVEAL if known else BEST_GUESS if worksheet else NO_GUESS_YET
+        parts.append(KEEP_SECRET + " " + way_out)
     elif worksheet:
         parts.append(ANSWER_IS_OUT.format(answer=worksheet.answer))
     return "\n\n".join(parts)
-
-
-def untold(worksheet: Worksheet, told: Collection[str]) -> str:
-    """The parts of a known parse the user has not asked to see, named one by one."""
-    steps = worksheet.wordplay
-    parts = {
-        "definition": [d.text for d in worksheet.definitions],
-        "technique": [s.mechanism.replace("_", " ") for s in steps if s.mechanism != "other"],
-        "indicator": [s.indicator for s in steps if s.indicator],
-        "fodder": [s.fodder for s in steps if s.fodder],
-    }
-    left = [
-        f"the {part} ({', '.join(repr(w) for w in dict.fromkeys(words))})"
-        for part, words in parts.items()
-        if words and part not in told
-    ]
-    return UNTOLD.format(parts="; ".join(left)) if left else ""
 
 
 def _parse_json(worksheet: Worksheet) -> str:
