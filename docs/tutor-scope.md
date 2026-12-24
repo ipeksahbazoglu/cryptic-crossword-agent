@@ -65,9 +65,12 @@ calling tools to test ideas. The session ends with a recap of the full parse.
 - Chats: messages and events are deleted 3 months after the session was last used. The session
   itself stays (clue, result, hints used, wrong guesses), because memory and the counts need it.
 - Practice: never a clue the user solved. One they revealed or left can return after 2 weeks.
+  Opening a clue isn't playing it: it stays unplayed (behind those opened longer ago), and
+  neither it nor the clue being played is counted.
 - Struggles are counted by code, not judged by the LLM: for each technique, how many clues were
   played, solved without help, needed the indicator, and were revealed. Shown as a share of the
-  clues played, and only after 5 clues of that technique. Practice leans towards the weakest.
+  clues played, and only after 5 clues of that technique. A step without an indicator never
+  counts as needing one. Practice leans towards the weakest: the larger of needed and revealed.
 
 ## Solver (done)
 

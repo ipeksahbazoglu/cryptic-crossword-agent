@@ -43,7 +43,7 @@ CREATE TABLE sessions (
     clue_id bigint NOT NULL REFERENCES clues,
     parse_id bigint REFERENCES parses,  -- empty: nothing was found
     mode text NOT NULL CHECK (mode IN ('practice', 'own clue')),
-    state text NOT NULL CHECK (state IN ('playing', 'solved', 'revealed', 'left')),
+    state text NOT NULL CHECK (state IN ('opened', 'playing', 'solved', 'revealed', 'left')),
     hints_used text[] NOT NULL DEFAULT '{}' CHECK (
         hints_used <@ ARRAY['definition', 'indicator', 'fodder', 'technique', 'blocks', 'letter']
     ),

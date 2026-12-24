@@ -1,15 +1,16 @@
 """The tutor's memory in Postgres, and the only module that holds SQL.
 
 Reads raise StoreError. Writes made during a chat (start, save, log) only log a failure:
-a database problem must never cost the user their turn. One connection per operation, so it
-works from any thread and recovers by itself when the database comes back.
+a database problem must never cost the user their turn. After a write can't reach the database
+it is left alone for a while, so an outage doesn't slow every turn. One connection per
+operation, so it works from any thread and recovers by itself when the database comes back.
 """
 
 import logging
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from importlib import resources
 from typing import Any, Literal
 
@@ -25,8 +26,14 @@ from cryptic_agent.tutor.practice import PracticeClue, practice_clues
 logger = logging.getLogger(__name__)
 
 MIN_PLAYED = 5  # clues of a technique before shares are shown, or practice leans on them
+STATEMENT_TIMEOUT = "-c statement_timeout=2000"  # no turn may hang on a lock
+REST = timedelta(seconds=30)  # no writes for this long after the database didn't answer
 UNREACHABLE = (
     "I can't reach the database, so nothing will be saved: this chat is kept in memory only."
+)
+NOT_SAVING = (
+    "I couldn't save to the database just now, so some of this chat may not be kept. I'll keep "
+    "trying."
 )
 NOT_MIGRATED = (
     "The database isn't set up, so nothing will be saved. Run cryptic-agent db migrate, then "
@@ -85,7 +92,8 @@ class Struggle(BaseModel):
     technique: str
     played: int
     alone: int  # solved without any hint
-    needed: int  # asked for the indicator, or revealed
+    needed: int  # asked for the indicator, or revealed, where there was one
+    indicated: bool  # any of these clues had an indicator to need
     revealed: int
     shares: bool  # enough clues for shares to mean something
 
@@ -95,18 +103,23 @@ STRUGGLES = """
 WITH per_clue AS (
     SELECT s.clue_id, step ->> 'mechanism' AS technique,
            bool_or(s.state = 'solved' AND s.hints_used = '{}') AS alone,
-           bool_or('indicator' = ANY (s.hints_used) OR s.state = 'revealed') AS needed,
+           bool_or(coalesce(step ->> 'indicator', '') <> '') AS indicated,
+           bool_or(coalesce(step ->> 'indicator', '') <> ''
+                   AND ('indicator' = ANY (s.hints_used) OR s.state = 'revealed')) AS needed,
            bool_or(s.state = 'revealed') AS revealed
     FROM sessions s
     JOIN parses p ON p.id = s.parse_id AND p.status = 'known'
     CROSS JOIN LATERAL jsonb_array_elements(p.worksheet -> 'wordplay') AS step
     WHERE step ->> 'mechanism' <> 'other'
+      -- an open clue must not show in the counts: they would name its technique
+      AND s.state NOT IN ('opened', 'playing')
     GROUP BY s.clue_id, technique
 ), struggles AS (
     SELECT technique,
            count(*) AS played,
            count(*) FILTER (WHERE alone) AS alone,
            count(*) FILTER (WHERE needed) AS needed,
+           bool_or(indicated) AS indicated,
            count(*) FILTER (WHERE revealed) AS revealed,
            count(*) >= %(min_played)s AS shares
     FROM per_clue
@@ -115,6 +128,7 @@ WITH per_clue AS (
 """
 
 # Never played first, then not solved and untouched for two weeks; never one that was solved.
+# Only opening a clue isn't playing it, but the longest unopened goes first.
 NEXT_PRACTICE = (
     STRUGGLES
     + """
@@ -126,13 +140,16 @@ JOIN LATERAL (
     ORDER BY id DESC LIMIT 1
 ) p ON true
 CROSS JOIN LATERAL (
-    SELECT max(last_used_at) AS last_used, bool_or(state = 'solved') AS solved
+    SELECT max(last_used_at) FILTER (WHERE state <> 'opened') AS last_used,
+           max(last_used_at) FILTER (WHERE state = 'opened') AS opened,
+           bool_or(state = 'solved') AS solved
     FROM sessions WHERE clue_id = c.id
 ) h
 WHERE h.solved IS NOT TRUE
   AND (h.last_used IS NULL OR h.last_used < %(now)s - interval '14 days')
 ORDER BY h.last_used IS NOT NULL,
-         (SELECT max(needed::float / played)
+         h.opened NULLS FIRST,
+         (SELECT max(greatest(needed, revealed)::float / played)
           FROM jsonb_array_elements(p.worksheet -> 'wordplay') AS step
           JOIN struggles ON technique = step ->> 'mechanism' AND shares) DESC NULLS LAST,
          c.id
@@ -145,22 +162,36 @@ class Store:
     def __init__(self, url: str, now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
         self.url = url
         self.now = now
+        self.failed = False  # the last write didn't happen
+        self._rest_until: datetime | None = None
 
     @contextmanager
-    def _db(self) -> Iterator[psycopg.Connection[dict[str, Any]]]:
+    def _db(self, options: str = STATEMENT_TIMEOUT) -> Iterator[psycopg.Connection[dict[str, Any]]]:
         """One transaction: committed at the end, rolled back on an error."""
         try:
-            with psycopg.connect(self.url, connect_timeout=2, row_factory=dict_row) as conn:
+            with psycopg.connect(
+                self.url, connect_timeout=2, options=options, row_factory=dict_row
+            ) as conn:
                 yield conn
         except (psycopg.Error, UnicodeError) as exc:
             raise StoreError(str(exc).strip()) from exc
 
-    @contextmanager
-    def _best_effort(self) -> Iterator[None]:
+    def _resting(self) -> bool:
+        return self._rest_until is not None and self.now() < self._rest_until
+
+    def _write(self, work: Callable[[psycopg.Connection[dict[str, Any]]], None]) -> None:
+        if self._resting():
+            return
         try:
-            yield
+            with self._db() as conn:
+                work(conn)
         except StoreError as exc:
             logger.warning("couldn't save to the database: %s", exc)
+            self.failed = True
+            if isinstance(exc.__cause__, psycopg.OperationalError):  # down or stuck
+                self._rest_until = self.now() + REST
+        else:
+            self.failed = False
 
     # --- schema and upkeep ---
 
@@ -175,7 +206,7 @@ class Store:
     def migrate(self) -> list[str]:
         """Apply what is pending, each file in its own transaction. Returns their names."""
         applied = []
-        with self._db() as conn:
+        with self._db(options="") as conn:  # a migration may rightly take long
             conn.autocommit = True
             conn.execute("SELECT pg_advisory_lock(hashtext('cryptic-tutor-migrate'))")
             conn.execute(
@@ -196,14 +227,27 @@ class Store:
         """Forget the chats of sessions last used over 3 months ago; keep the sessions.
         Returns how many events were deleted."""
         with self._db() as conn:
-            old = "last_used_at < %s - interval '3 months'"
-            deleted = conn.execute(
-                f"DELETE FROM session_events WHERE session_id IN "
-                f"(SELECT id FROM sessions WHERE {old})".encode(),
+            # Updating first locks the rows, so a chat saved meanwhile keeps all of itself.
+            old = conn.execute(
+                "UPDATE sessions SET snapshot = NULL "
+                "WHERE last_used_at < %s - interval '3 months' RETURNING id",
                 [self.now()],
+            ).fetchall()
+            return conn.execute(
+                "DELETE FROM session_events WHERE session_id = ANY (%s)",
+                [[row["id"] for row in old]],
             ).rowcount
-            conn.execute(f"UPDATE sessions SET snapshot = NULL WHERE {old}".encode(), [self.now()])
-        return deleted
+
+    def pruned(self, session_id: str) -> bool:
+        """Has this session's chat been forgotten? False when the database can't say."""
+        if self._resting():
+            return False
+        try:
+            with self._db() as conn:
+                query = "SELECT 1 FROM sessions WHERE id = %s AND snapshot IS NULL"
+                return conn.execute(query, [session_id]).fetchone() is not None
+        except StoreError:
+            return False
 
     def load_practice(self, clues: Sequence[PracticeClue]) -> None:
         with self._db() as conn:
@@ -216,19 +260,23 @@ class Store:
 
     def start(self, record: Record) -> None:
         """Save a new session; any other one still being played has been left."""
-        with self._best_effort(), self._db() as conn:
+
+        def work(conn: psycopg.Connection[dict[str, Any]]) -> None:
             conn.execute("UPDATE sessions SET state = 'left' WHERE state = 'playing'")
             self._upsert(conn, record)
 
+        self._write(work)
+
     def save(self, record: Record, events: Sequence[Event] = ()) -> None:
-        with self._best_effort(), self._db() as conn:
+        def work(conn: psycopg.Connection[dict[str, Any]]) -> None:
             self._upsert(conn, record)
             for event in events:
                 _event(conn, record.id, event)
 
+        self._write(work)
+
     def log(self, session_id: str, event: Event) -> None:
-        with self._best_effort(), self._db() as conn:
-            _event(conn, session_id, event)
+        self._write(lambda conn: _event(conn, session_id, event))
 
     def _upsert(self, conn: psycopg.Connection[dict[str, Any]], record: Record) -> None:
         clue_id = _clue(conn, record.clue, record.enumeration, record.answer)
@@ -253,7 +301,7 @@ class Store:
                 "hints": record.hints_used,
                 "wrong": record.wrong_guesses,
                 "now": self.now(),
-                "snapshot": Jsonb(record.snapshot),
+                "snapshot": Jsonb(_clean(record.snapshot)),
             },
         )
 
@@ -313,6 +361,15 @@ def _migrations() -> dict[str, bytes]:
     return {f.name: f.read_bytes() for f in folder.iterdir() if f.name.endswith(".sql")}
 
 
+def _clean(value: Any) -> Any:
+    """Postgres can't store NUL characters, and a model can produce one."""
+    if isinstance(value, str):
+        return value.replace("\0", "")
+    if isinstance(value, dict):
+        return {_clean(k): _clean(v) for k, v in value.items()}
+    return [_clean(v) for v in value] if isinstance(value, list) else value
+
+
 def _one(
     conn: psycopg.Connection[dict[str, Any]], query: str, params: Sequence[Any] = ()
 ) -> dict[str, Any]:
@@ -344,7 +401,7 @@ def _parse(conn: psycopg.Connection[dict[str, Any]], clue_id: int, parse: Parse)
             "INSERT INTO parses (clue_id, worksheet, made_by, status) VALUES (%s, %s, %s, %s) "
             "ON CONFLICT (clue_id, made_by, md5(worksheet::text)) "
             "DO UPDATE SET status = EXCLUDED.status RETURNING id",
-            [clue_id, Jsonb(sheet.model_dump()), parse.made_by, parse.status],
+            [clue_id, Jsonb(_clean(sheet.model_dump())), parse.made_by, parse.status],
         )["id"]
     )
     checked_by = "builtin" if parse.made_by == "builtin" else "llm"
@@ -360,7 +417,7 @@ def _parse(conn: psycopg.Connection[dict[str, Any]], clue_id: int, parse: Parse)
             conn.execute(
                 "INSERT INTO clue_facts (parse_id, role, phrase, value, checked_by) "
                 "VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
-                [parse_id, role, phrase, value, checked_by],
+                [parse_id, role, _clean(phrase), _clean(value), checked_by],
             )
     return parse_id
 
@@ -374,7 +431,7 @@ def _event(conn: psycopg.Connection[dict[str, Any]], session_id: str, event: Eve
         {
             "session": session_id,
             "kind": event.kind,
-            "payload": Jsonb(event.payload),
+            "payload": Jsonb(_clean(event.payload)),
             "tokens": event.tokens,
         },
     )

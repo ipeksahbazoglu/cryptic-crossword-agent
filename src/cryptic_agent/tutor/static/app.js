@@ -172,6 +172,7 @@ async function turn(action, text = "", shown = text) {
   try {
     const reply = await api(`/api/sessions/${state.id}/turn`, { action, text });
     state = reply.state;
+    warn(reply.warning);
     draw();
     reply.messages.forEach(addMessage);
     done = true;
@@ -186,11 +187,18 @@ async function turn(action, text = "", shown = text) {
 
 function show(id) {
   for (const view of ["welcome", "session", "stats"]) $(view).hidden = view !== id;
+  // The chat scrolls to the bottom, so there the warning sits with the pinned controls.
+  document.querySelector(id === "session" ? ".controls" : "main").prepend($("warning"));
+}
+
+function warn(text) {
+  $("warning").textContent = text;
+  $("warning").hidden = !text;
 }
 
 function enter(next) {
   state = next;
-  localStorage.setItem(OPEN, state.id);
+  if (state.saved !== false) localStorage.setItem(OPEN, state.id);
   show("session");
   $("chat").replaceChildren();
   $("boxes").replaceChildren();
@@ -241,14 +249,14 @@ async function resume() {
 
 // --- progress ---
 
-function technique({ technique: name, played, alone, needed, revealed, shares }) {
+function technique({ technique: name, played, alone, needed, revealed, indicated, shares }) {
   const card = element("div", "box");
   card.append(element("h3", "", TECHNIQUES[name] || name));
   const clues = `${played} ${played === 1 ? "clue" : "clues"} played`;
   card.append(element("p", "", shares ? clues : `${clues}. Shares show after 5.`));
   const rows = [
     ["Solved without help", alone, "good"],
-    ["Needed the indicator", needed, "hard"],
+    ...(indicated ? [["Needed the indicator", needed, "hard"]] : []),
     ["Revealed", revealed, ""],
   ];
   for (const [label, count, tone] of rows) {
@@ -364,9 +372,6 @@ $("boxes").addEventListener("keydown", (event) => {
 $("boxes").addEventListener("focusin", ({ target }) => target.select());
 
 api("/api/info")
-  .then(({ warning }) => {
-    $("warning").textContent = warning;
-    $("warning").hidden = !warning;
-  })
+  .then(({ warning }) => warn(warning))
   .catch(() => {});
 resume();

@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from cryptic_agent.agent.charade import LINK_WORDS
 from cryptic_agent.agent.solver import MAX_RESULT_CHARS, Solver, Step
@@ -53,7 +53,16 @@ from cryptic_agent.tutor import prompts
 from cryptic_agent.tutor.highlight import Part, highlights
 from cryptic_agent.tutor.leaks import leaks, mentions
 from cryptic_agent.tutor.practice import practice_clues
-from cryptic_agent.tutor.store import Event, Kind, MadeBy, Parse, Record, Store, StoreError
+from cryptic_agent.tutor.store import (
+    NOT_SAVING,
+    Event,
+    Kind,
+    MadeBy,
+    Parse,
+    Record,
+    Store,
+    StoreError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -179,7 +188,7 @@ class Session:
     clue: str
     enumeration: str
     pattern: str | None = None  # crossing letters, '?' for unknown, one per letter
-    practice: int | None = None  # which practice clue: its place in the list, or its id
+    practice: int | None = None  # place in practice_clues(), or minus the id of another
     worksheet: Worksheet | None = None  # proven if `known`, else the best rough parse
     verdict: Verdict | None = None
     known: bool = False
@@ -197,9 +206,11 @@ class Session:
     last_used: float = field(default_factory=time.monotonic)
     history: list[Message] = field(default_factory=list)
     made_by: MadeBy = "solver"  # who the parse came from
+    touched: bool = False  # the user has done something, not only opened it
     revealed: bool = False  # finished because they were shown the answer
     hints: list[str] = field(default_factory=list)  # options used before the answer was out
     wrong_guesses: int = 0
+    missed: set[str] = field(default_factory=set)  # wrong guesses counted this turn
     cost: int | None = None  # tokens of this turn's reply
     progress: str = ""
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
@@ -315,13 +326,14 @@ class Snapshot(BaseModel):
     solver_answer: str
     history: list[Message]
     made_by: MadeBy
+    touched: bool
     revealed: bool
     hints: list[str]
     wrong_guesses: int
 
 
 def _record(session: Session) -> Record:
-    state = "playing"
+    state = "playing" if session.touched else "opened"
     if session.finished:
         state = "revealed" if session.revealed else "solved"
     parse = None
@@ -361,7 +373,9 @@ class Tutor:
 
     def practice(self, seen: Collection[int] = ()) -> Session:
         """With a database, the clue it picks (InvalidInputError: none left for now).
-        Without, the first built-in clue not in `seen`; when all are, start again."""
+        Without, the first built-in clue not in `seen`, or else the first one; never one
+        solved since the server started."""
+        clues = practice_clues()
         if self.store:
             try:
                 pick = self.store.next_practice()
@@ -374,14 +388,19 @@ class Tutor:
                     Session(
                         pick.clue,
                         pick.enumeration,
-                        practice=pick.clue_id,
+                        practice=next(
+                            (i for i, c in enumerate(clues) if c.clue == pick.clue), -pick.clue_id
+                        ),
                         worksheet=pick.worksheet,
                         known=True,
                         made_by=pick.made_by,
                     )
                 )
-        clues = practice_clues()
-        number = next((i for i in range(len(clues)) if i not in seen), 0)
+        solved = {s.clue for s in list(self.sessions.values()) if s.finished and not s.revealed}
+        unsolved = [i for i, c in enumerate(clues) if c.clue not in solved]
+        if not unsolved:
+            raise InvalidInputError(NOTHING_LEFT)
+        number = next((i for i in unsolved if i not in seen), unsolved[0])
         chosen = clues[number]
         return self._new(
             Session(
@@ -418,12 +437,26 @@ class Tutor:
     def find(self, session_id: str) -> Session | None:
         """An open session, or a saved one brought back. StoreError: can't look."""
         session = self.sessions.get(session_id)
-        if session or not self.store:
+        if not self.store:
+            return session
+        if session:
+            if not session.lock.locked() and self.store.pruned(session_id):
+                self.sessions.pop(session_id, None)
+                return None
             return session
         saved = self.store.load(session_id)
         if saved is None:
             return None
-        return self._add(Session(id=session_id, **dict(Snapshot.model_validate(saved))))
+        try:
+            snapshot = Snapshot.model_validate(saved)
+        except ValidationError as exc:  # saved by another version of the tutor
+            logger.warning("can't restore session %s: %s", session_id, exc)
+            return None
+        return self._add(Session(id=session_id, **dict(snapshot)))
+
+    def saving_warning(self) -> str:
+        """What the page should say about saving; "" when all is well."""
+        return NOT_SAVING if self.store and self.store.failed else self.warning
 
     def _new(self, session: Session) -> Session:
         self._add(session)
@@ -448,6 +481,7 @@ class Tutor:
         text = text.strip()
         session.last_used = time.monotonic()
         session.cost = None
+        session.missed.clear()
         typed = text
         if action == "message":
             action, text = _understand(session, text)
@@ -461,6 +495,7 @@ class Tutor:
         elif action not in session.options():
             raise InvalidInputError("That isn't available for this clue right now.")
 
+        session.touched = session.touched or action != "start"
         if self.store:
             self.store.save(_record(session), _asked(action, text, typed))
         messages: list[Shown] = []
@@ -754,7 +789,9 @@ def _judge(session: Session, guess: str) -> tuple[prompts.Outcome, str]:
     Returns the outcome and what to tell the user as a fact, if anything is certain."""
     session.offered.add(guess)
     size = len(session.cells())
-    if len(guess) != size or (session.known and guess != session.answer):
+    wrong = len(guess) != size or (session.known and guess != session.answer)
+    if wrong and guess not in session.missed:
+        session.missed.add(guess)
         session.wrong_guesses += 1
     if len(guess) != size:
         return "wrong length", f"That has {len(guess)} letters, and the answer has {size}."

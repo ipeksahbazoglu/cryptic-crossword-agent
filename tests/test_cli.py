@@ -15,6 +15,8 @@ def _isolate_from_real_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> N
     # main() loads .env from the working directory; run from an empty temp dir
     # so a developer's real .env never leaks into tests.
     monkeypatch.chdir(tmp_path)
+    # Never the real database: nothing listens here.
+    monkeypatch.setenv("CRYPTIC_AGENT_DATABASE_URL", "postgresql://127.0.0.1:1/nowhere")
 
 
 def test_help_lists_all_commands(capsys: pytest.CaptureFixture[str]) -> None:

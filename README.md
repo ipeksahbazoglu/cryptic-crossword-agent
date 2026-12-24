@@ -101,9 +101,11 @@ early. It needs the lexicon and a Groq key; a reply costs roughly 700 to 8,000 t
 
 With the database set up, chats are saved: reloading the page or restarting the server carries
 on where you were, practice offers clues you haven't played (ones you didn't solve return after
-two weeks), and "Your progress" counts which kinds of wordplay needed help. Messages are deleted
+two weeks), and "Your progress" counts which kinds of wordplay needed help. Only opening a clue
+doesn't count as playing it, and the clue you're on isn't counted yet. Messages are deleted
 3 months after a clue was last used (`cryptic-agent db prune`, also run when the chat starts);
-the results are kept. Without a database the chat still works, in memory only.
+the results are kept. Without a database the chat still works, in memory only, and the page says
+so.
 
 ## Use it from Claude (MCP)
 
