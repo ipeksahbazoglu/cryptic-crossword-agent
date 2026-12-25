@@ -27,6 +27,13 @@ ENUMERATED = re.compile(  # "... garden (6)" at the end of a line or of a quotat
     re.M | re.I,
 )
 
+LENGTH_AT_END = re.compile(  # "(4)", "4 letters" or ", four letters"
+    r"\s*(?:[(\[]\s*(\d[\d\s,\-–]*)(?:letters?)?\s*[)\]]"
+    r"|[\s,;:.–-]\s*(\d+(?:\s*[,\-–]\s*\d+)*)\s*letters?"
+    r"|[,;:.–-]\s*([a-z]+(?:[ -][a-z]+)?)\s+letters?)[\s.]*$",
+    re.I,
+)
+
 
 class InvalidInputError(ValueError):
     """The user asked for something that can't be done; the message is for them."""
@@ -41,6 +48,15 @@ def outside(clue: str, text: str) -> str | None:
         if target and [w for w, _ in run] == target:
             return text[: run[0][1][0]] + " " + text[run[-1][1][1] :]
     return None
+
+
+def split_length(clue: str) -> tuple[str, str]:
+    """A clue and the length at its end, if any: 'Cat in jacket, 4 letters' or '... (4)'."""
+    clue = " ".join(clue.split())
+    end = LENGTH_AT_END.search(clue)
+    if not end or (end[3] and normalize_phrase(end[3]) not in NUMBERS):
+        return clue, ""
+    return clue[: end.start()], as_enumeration(end[1] or end[2] or end[3])
 
 
 def as_enumeration(length: str) -> str:

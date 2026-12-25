@@ -1001,6 +1001,60 @@ def test_a_missing_length_can_follow_in_the_next_message(page: Page) -> None:
     assert page.last["text"] == "Look at 'broken'."  # typing the clue gave no answer away
 
 
+COAT = "Cat eating nothing in jacket"
+
+
+@pytest.mark.parametrize("finished", [True, False])
+@pytest.mark.parametrize(
+    ("text", "step"),
+    [
+        (f"{COAT}, 4 letters", {"clue": f"{COAT}, 4 letters", "length": "4"}),  # seen live
+        (f"{COAT}, 4 letters", {"clue": COAT, "length": "4 letters"}),
+        (f"{COAT}, 4 letters", {"clue": f"{COAT}, 4 letters"}),
+        (f"{COAT} (4)", {"clue": f"{COAT} (4)", "want": "talk"}),
+        (f"{COAT}, four letters.", {"clue": f"{COAT}, four letters.", "want": "practice_clue"}),
+        (f"try {COAT} 4 letters", {"clue": COAT, "length": "4", "part": "technique"}),
+        (f"{COAT}, 4 letters", {"clue": f"{COAT}, 4 letters", "length": "4", "want": "own_clue"}),
+    ],
+)
+def test_a_typed_clue_is_opened_whatever_the_step_is_called(
+    page: Page, text: str, step: dict[str, Any], finished: bool
+) -> None:
+    page.practice().session.finished = finished
+    page.look().replies(want(**{"want": "show_part", "technique": "container"} | step))
+    page.replies(LLMError("not solved here")).say(text)
+    assert page.state["words"] == COAT.split() and len(page.state["cells"]) == 4
+    assert page.chat.past[0].hints == []
+
+
+@pytest.mark.parametrize(
+    ("text", "step"),
+    [
+        ("is muddled rambles an anagram? 7 letters", {"clue": "muddled rambles", "length": "7"}),
+        ("is muddled rambles an anagram? 7 letters",
+         {"clue": "is muddled rambles an anagram? 7 letters", "length": "7"}),
+        ("so rambles has 7 letters", {"clue": "so rambles has 7 letters"}),
+        ("Little glass balls from muddled rambles (7)",
+         {"clue": "Little glass balls from muddled rambles", "length": "7"}),
+        ("tell me more", {"clue": COAT, "length": "4"}),  # not what they typed
+        (COAT, {"clue": COAT, "length": "4"}),  # they gave no length
+        (COAT, {"clue": COAT, "length": "long"}),
+    ],
+)  # fmt: skip
+def test_talk_does_not_open_a_clue(page: Page, text: str, step: dict[str, Any]) -> None:
+    page.practice().replies(want("show_part", **step), say("Hm.")).say(text)
+    assert page.state["practice"] == 0 and page.last["text"] == "Hm."
+    assert page.session.hints == [] and "couldn't be done" not in page.prompt()
+
+
+def test_a_clue_repeated_in_another_step_is_opened_once(page: Page) -> None:
+    clue = {"clue": f"{COAT}, 4 letters", "length": "4"}
+    steps = both(want("show_part", **clue), want("known_letters", letters=[(1, "C")], **clue))
+    page.practice().replies(steps, LLMError("not solved here")).say(f"{COAT}, 4 letters, C first")
+    assert page.state["words"] == COAT.split() and page.state["cells"][0] == "C"
+    assert len(page.chat.past) == 1
+
+
 def test_the_length_and_letters_can_come_before_the_clue(page: Page) -> None:
     page.replies(say("What's the clue?")).say("7 letters, starts with T")
     clue = "Crime of broken Senator"

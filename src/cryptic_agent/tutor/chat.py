@@ -81,6 +81,7 @@ from cryptic_agent.tutor.typed import (
     outside,
     presented_clues,
     says_length,
+    split_length,
 )
 
 logger = logging.getLogger(__name__)
@@ -616,9 +617,8 @@ class Tutor:
         """Open a clue the user typed, not solved yet, or go back to it if they left it earlier.
         InvalidInputError says what is missing or wrong with it. All of it must be in what they
         typed, however they put it."""
-        clue, enumeration = " ".join(clue.split()), as_enumeration(enumeration)
-        if pasted := re.search(r"\s*\(([\d\s,\-–]+)\)$", clue):  # "Senator arranged crime (7)"
-            clue, enumeration = clue[: pasted.start()], enumeration or pasted[1]
+        clue, pasted = split_length(clue)  # "Senator arranged crime (7)"
+        enumeration = as_enumeration(enumeration) or pasted
         if not re.search(r"[A-Za-z]", clue) or len(clue) > MAX_CLUE_CHARS:
             raise InvalidInputError(f"the clue is missing, or over {MAX_CLUE_CHARS} characters.")
         rest = [outside(clue, text) for text in chat.said]
@@ -849,8 +849,12 @@ class Tutor:
             return []
         chat.cost = reply.usage.total_tokens
         logger.info("read: %d tokens, %s", chat.cost, [s.want for s in steps])
-        # A clue in the same message can have letters, even with none open now.
         opening = any(s.want == "own_clue" for s in steps)
+        if not opening and (found := next((s for s in steps if _is_own(s, session, text)), None)):
+            found.want, opening = "own_clue", True
+        # A part without a name is no request for one.
+        steps = [s for s in steps if s.want != "show_part" or s.part]
+        # A clue in the same message can have letters, even with none open now.
         return [s for s in steps if s.want in wants or (opening and s.want == "known_letters")]
 
     def _solve(self, chat: Conversation, lexicon: Lexicon) -> str:
@@ -1066,6 +1070,19 @@ class Want(BaseModel):
     length: str = ""
     pattern: str = ""
     letters: list[Placed] = []
+
+
+def _is_own(step: Want, session: Session | None, text: str) -> bool:
+    """Whether a step, whatever it is called, holds a clue of their own: typed in this message
+    with its length. Seen live: a typed clue was read as show_part, and then solved out loud.
+    Sharing a word with the open clue may just be talk about that one, so it doesn't count."""
+    clue, pasted = split_length(step.clue)
+    length, rest = as_enumeration(step.length) or pasted, outside(clue, text)
+    if rest is None or not re.match(ENUMERATION, length, re.ASCII):
+        return False
+    now = {*normalize_phrase(session.clue).split()} if session else set()
+    shared = now & {*normalize_phrase(clue).split()} - LINK_WORDS
+    return not shared and says_length(length, step.pattern, rest)
 
 
 class Reading(BaseModel):
