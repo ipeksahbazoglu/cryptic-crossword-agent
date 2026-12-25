@@ -9,7 +9,8 @@ The "tiered" strategy escalates like an expert who doesn't deliberate over easy 
             told what tier 1 tried and why it couldn't be confirmed
 
 Every tier ends in the same verify(); a later tier runs only if the earlier one
-isn't CONFIRMED. The "agent" strategy skips straight to tier 2 (as before tiers
+isn't CONFIRMED. If tier 2 fails, or its answer doesn't even fit, tier 1's worksheet is
+returned with its own verdict. The "agent" strategy skips straight to tier 2 (as before tiers
 existed), for comparison runs.
 
 Every step is recorded in `SolveResult.steps`, so a solve can be replayed.
@@ -37,6 +38,7 @@ from cryptic_agent.llm.client import (
     LLMError,
     Message,
     RateLimitedError,
+    RequestTooLargeError,
     StructuredOutputError,
     Usage,
 )
@@ -47,6 +49,7 @@ Strategy = Literal["tiered", "agent"]
 # Tier 2's rounds of tool calls. Each resends the whole conversation and every tool
 # description, so a round costs more tokens than the last.
 MAX_ROUNDS = 8
+SHORTENED_RESULT_CHARS = 200  # what is left of an older one when a request is too large
 MAX_RESULT_CHARS = 1200  # cap what one tool result adds to the conversation
 
 # Worksheet attempts, measured live: at medium effort the model writes good
@@ -150,7 +153,7 @@ class SolveResult:
     worksheet: Worksheet | None
     verdict: Verdict | None
     usage: Usage
-    error: str = ""
+    error: str = ""  # what went wrong, even if an earlier tier's worksheet is returned
     tier: int | None = None  # 0 code only, 1 one call, 2 the agent
 
     @property
@@ -163,6 +166,17 @@ def clue_prompt(clue: str, enumeration: str, pattern: str | None) -> str:
     if pattern:
         prompt += f"\nKnown letters from crossing answers (? = unknown): {pattern}"
     return prompt
+
+
+def _shorten_results(messages: list[Message]) -> bool:
+    """Cut every tool result but the last round's, in place. False if none was left to cut."""
+    rounds = [i for i, m in enumerate(messages) if m["role"] == "assistant"]
+    shortened = False
+    for message in messages[: rounds[-1]] if rounds else []:
+        if message["role"] == "tool" and len(message["content"]) > SHORTENED_RESULT_CHARS:
+            message["content"] = message["content"][: SHORTENED_RESULT_CHARS - 3] + "..."
+            shortened = True
+    return shortened
 
 
 @dataclass
@@ -256,6 +270,7 @@ class Solver:
             self._record(steps, Step("fastpass", text=found.summary()))
 
         earlier = ""
+        first: tuple[Worksheet, Verdict] | None = None  # tier 1's, if not confirmed
         if self.strategy == "tiered" and found is not None:
             self._record(steps, Step("tier", text="tier 0: code only"))
             by_code = solve_by_code(
@@ -279,6 +294,7 @@ class Solver:
                 verdict1 = self._verified(sheet1, clue, enumeration, pattern, steps)
                 if verdict1.status == "confirmed":
                     return result(sheet1, verdict1, 1)
+                first = sheet1, verdict1
                 problems = "; ".join(
                     f"{c.name}: {c.detail}" for c in verdict1.checks if not c.passed
                 )
@@ -288,20 +304,24 @@ class Solver:
                 )
             self._record(steps, Step("tier", text="tier 2: the agent with tools"))
 
-        sheet2 = self._agent_worksheet(clue, enumeration, pattern, found, earlier, steps, tally)
-        if sheet2 is None:
-            return SolveResult(
-                clue,
-                enumeration,
-                pattern,
-                steps,
-                None,
-                None,
-                tally.usage(),
-                error="the model could not produce a valid worksheet",
-                tier=2,
-            )
-        return result(sheet2, self._verified(sheet2, clue, enumeration, pattern, steps), 2)
+        error = "the model could not produce a valid worksheet"
+        try:
+            sheet2 = self._agent_worksheet(clue, enumeration, pattern, found, earlier, steps, tally)
+        except RateLimitedError:
+            raise
+        except LLMError as exc:
+            if first is None:
+                raise
+            logger.warning("tier 2 failed, keeping tier 1's worksheet: %s", exc)
+            sheet2, error = None, str(exc)
+        if sheet2 is not None:
+            verdict2 = self._verified(sheet2, clue, enumeration, pattern, steps)
+            if first and first[1].status == "pencilled" and verdict2.status == "unsure":
+                return result(*first, 1)
+            return result(sheet2, verdict2, 2)
+        failed = result(*first, 1) if first else result(None, None, 2)
+        failed.error = error
+        return failed
 
     def _count(self, reply: Completion, label: str, steps: list[Step], tally: _Tally) -> None:
         """Record one model call: its cost goes in the tally and in the step log."""
@@ -319,11 +339,20 @@ class Solver:
         self, messages: list[Message], label: str, steps: list[Step], tally: _Tally
     ) -> Worksheet | None:
         """Ask for a strict-schema worksheet, with retries (see WORKSHEET_ATTEMPTS)."""
+        too_large: int | None = None  # the reply size refused with nothing left to shorten
         for attempt, (effort, max_tokens) in enumerate(WORKSHEET_ATTEMPTS, start=1):
+            if too_large is not None and max_tokens >= too_large:
+                continue
             try:
                 reply = self.llm.complete(
                     messages, json_schema=WORKSHEET_SCHEMA, max_tokens=max_tokens, effort=effort
                 )
+            except RequestTooLargeError as exc:
+                logger.warning("worksheet attempt %d is too large: %s", attempt, exc)
+                self._rejected(f"{label} ({effort} effort)", steps)
+                if not _shorten_results(messages):
+                    too_large = max_tokens
+                continue
             except (StructuredOutputError, InvalidToolCallError) as exc:
                 logger.warning("worksheet attempt %d (%s effort) failed: %s", attempt, effort, exc)
                 self._rejected(f"{label} ({effort} effort)", steps)
@@ -388,6 +417,12 @@ class Solver:
                 self._record(steps, Step("thought", text=f"[invalid tool call] {exc}"))
                 messages.append({"role": "user", "content": note})
                 continue
+            except RequestTooLargeError as exc:
+                logger.warning("round %d is too large, so asking to finish: %s", round_number, exc)
+                self._rejected(f"tier 2: round {round_number}", steps)
+                _shorten_results(messages)
+                messages.append({"role": "user", "content": "Stop using tools now."})
+                break
             self._count(reply, f"tier 2: round {round_number}", steps, tally)
             if reply.reasoning or reply.content:
                 self._record(

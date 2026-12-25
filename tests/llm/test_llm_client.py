@@ -12,6 +12,7 @@ from cryptic_agent.llm.client import (
     InvalidToolCallError,
     LLMError,
     RateLimitedError,
+    RequestTooLargeError,
     ScriptedLLM,
     StructuredOutputError,
     TokenBudget,
@@ -151,6 +152,15 @@ def test_other_api_errors_become_llm_errors() -> None:
     with pytest.raises(LLMError, match="bad model") as info:
         make_client(fake).complete([{"role": "user", "content": "x"}])
     assert not isinstance(info.value, (StructuredOutputError, InvalidToolCallError))
+
+
+def test_a_request_over_the_minute_limit_is_its_own_error_and_not_retried() -> None:
+    message = "Request too large for model ... tokens per minute (TPM): Limit 8000, Requested 9000"
+    fake = FakeGroq(httpx.Response(413, json={"error": {"message": message}}))
+
+    with pytest.raises(RequestTooLargeError, match="too large"):
+        make_client(fake).complete([{"role": "user", "content": "x"}])
+    assert len(fake.requests) == 1
 
 
 def test_running_out_of_quota_is_its_own_error() -> None:
