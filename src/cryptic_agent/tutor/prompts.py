@@ -198,6 +198,7 @@ answer, its spelling, or pieces that join up into it. Keep any "could be"."""
 NOT_A_CLUE = """\
 That reply sets out a clue that isn't open, so they have not been shown it. You can't make up
 clues. Write it again without one: if they want a clue, offer to find them a practice clue."""
+ROUNDS = "You have at most {rounds} rounds of tool calls, and can make several calls in one."
 IN_WORDS = "Reply to them now, without tools."
 
 

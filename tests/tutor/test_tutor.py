@@ -9,6 +9,7 @@ from typing import Any, Self
 import pytest
 from fastapi.testclient import TestClient
 
+from cryptic_agent.agent.solver import REPEATED_CALL_NOTE
 from cryptic_agent.agent.tools import Toolbox
 from cryptic_agent.agent.worksheet import Worksheet
 from cryptic_agent.lexicon.store import Lexicon
@@ -670,6 +671,33 @@ def test_tool_rounds_are_capped(page: Page) -> None:
 
     assert page.last["text"] == "Enough."
     assert page.llm.requests[-1]["tools"] is None
+    assert sum(bool(r["tools"]) for r in page.llm.requests) == 8
+    assert "at most 8 rounds" in page.prompt()
+
+
+def tool_results(page: Page) -> list[dict[str, Any]]:
+    """What came back from the tools in the latest turn."""
+    messages = page.llm.requests[-1]["messages"]
+    return [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+
+
+def test_the_same_lookup_is_not_run_twice_in_a_turn(page: Page) -> None:
+    lookup, other = call("synonyms", phrase="crime"), call("synonyms", phrase="toys")
+    page.practice().replies(lookup, other, lookup, say("Hm.")).say("could it be crime?")
+    first, second, third = tool_results(page)
+    assert "note" not in first and "note" not in second
+    assert third == {"note": REPEATED_CALL_NOTE}
+
+    page.replies(lookup, say("Hm.")).say("and now?")  # a new turn starts afresh
+    assert "note" not in tool_results(page)[0]
+
+
+def test_a_parse_can_be_checked_again_once_something_changed(page: Page) -> None:
+    parse = call("verify_parse", **UNPROVEN)
+    other = call("verify_parse", **json.loads(json.dumps(UNPROVEN).replace("TREASON", "SENATOR")))
+    unsolved(page).replies(parse, parse, other, parse, say("Hm.")).say("an anagram?")
+    ran = ["status" in result for result in tool_results(page)]
+    assert ran == [True, False, True, True]
 
 
 def test_history_is_bounded(page: Page) -> None:

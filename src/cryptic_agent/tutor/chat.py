@@ -19,6 +19,7 @@ it opens its own lexicon connection, so turns of different conversations can run
 threads. One conversation takes one turn at a time (`Conversation.lock`).
 """
 
+import json
 import logging
 import re
 import threading
@@ -35,7 +36,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from cryptic_agent.agent.charade import LINK_WORDS
-from cryptic_agent.agent.solver import MAX_RESULT_CHARS, Solver, Step
+from cryptic_agent.agent.solver import MAX_RESULT_CHARS, REPEATED_CALL_NOTE, Solver, Step
 from cryptic_agent.agent.tools import Tool, Toolbox
 from cryptic_agent.agent.verify import Verdict, verify
 from cryptic_agent.agent.worksheet import MECHANISMS, WORKSHEET_SCHEMA, Worksheet
@@ -84,7 +85,7 @@ from cryptic_agent.tutor.typed import (
 
 logger = logging.getLogger(__name__)
 
-MAX_ROUNDS = 4  # model calls that may use tools, per turn
+MAX_ROUNDS = 8  # model calls that may use tools, per turn
 MAX_TOKENS = 2500  # per call, hidden reasoning included
 HISTORY = 8  # chat messages the model is sent again each turn (free tier: 8,000 tokens/min)
 MAX_HISTORY_CHARS = 800  # of each of them
@@ -966,7 +967,15 @@ class Tutor:
         toolbox: Toolbox,
         ask: Callable[[list[dict[str, Any]]], Completion],
     ) -> str:
-        """Let the model call tools until it answers in words; "" if it never does."""
+        """Let the model call tools until it answers in words; "" if it never does. The same call
+        again isn't run, unless it is verify_parse and the session has changed since."""
+        messages[-1]["content"] += "\n" + prompts.ROUNDS.format(rounds=MAX_ROUNDS)
+        asked: dict[tuple[str, str], Snapshot | None] = {}
+
+        def seen(tool: str) -> Snapshot | None:
+            changes = tool == "verify_parse" and chat.session
+            return Snapshot.model_validate(chat.session) if changes else None
+
         for _ in range(MAX_ROUNDS):
             try:
                 reply = ask(toolbox.specs())
@@ -978,7 +987,12 @@ class Tutor:
             messages.append(reply.as_message())
             for call in reply.tool_calls:
                 chat.progress = PROGRESS.get(call.name, THINKING)
-                result = toolbox.run(call.name, call.arguments)[:MAX_RESULT_CHARS]
+                question = (call.name, json.dumps(call.arguments, sort_keys=True))
+                if question in asked and asked[question] == seen(call.name):
+                    result = json.dumps({"note": REPEATED_CALL_NOTE})
+                else:
+                    result = toolbox.run(call.name, call.arguments)[:MAX_RESULT_CHARS]
+                    asked[question] = seen(call.name)
                 self._log_tool(chat, call.name, call.arguments, result)
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
             chat.progress = THINKING

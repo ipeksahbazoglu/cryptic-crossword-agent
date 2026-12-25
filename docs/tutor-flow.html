@@ -102,7 +102,7 @@ td:first-child{font-weight:600;width:42%;padding-right:4px}.fk td{color:var(--ho
 <h2>Everything that can make it stop</h2>
 <p class="lead">Without limits, an LLM with tools can go round forever and use up the day’s allowance.</p>
 <table class="stops"><tbody id="stops"></tbody></table>
-<p class="note">At worst, solving a clue takes 11 LLM calls (3 + 5 + 3) and one chat turn takes 9 (1 + 4 + 2 + 2). Typing your own clue takes 12: 1 to read it, then the 11. That’s not counting retries after a connection problem.</p>
+<p class="note">At worst, solving a clue takes 11 LLM calls (3 + 5 + 3) and one chat turn takes 13 (1 + 8 + 2 + 2). Typing your own clue takes 12: 1 to read it, then the 11. That’s not counting retries after a connection problem.</p>
 </section>
 
 <section class="band soft">
@@ -207,7 +207,7 @@ const F={1:[
 ['a','','Is this simple?','A tap, or exactly the right answer, needs no LLM to understand.',0,0,'Anything else you type'],
 ['r','llm','Read the message','One call says what you want: another clue, your own clue, letters, a hint, a guess, your progress, or just to talk.',0,0,'Code gets a list of what you want'],
 ['g','','Code does it','Opens a clue, fills in letters, lights up words, checks a guess. Your own clue is solved here.','Fixed words, no more LLM','A new clue, or “Shall I show you the answer?”','Now it needs a reply'],
-['b','llm loop','LLM with tools','Up to 4 rounds. Used for theories, unproven guesses and “share your thoughts”. Hints and recaps skip it.<span class="turns"><span>LLM asks for a tool</span><span>→ code runs it</span><span>→ LLM reads the result</span><span>↻ again</span></span>',0,0,'Replied, or out of rounds'],
+['b','llm loop','LLM with tools','Up to 8 rounds. Used for theories, unproven guesses and “share your thoughts”. Hints and recaps skip it.<span class="turns"><span>LLM asks for a tool</span><span>→ code runs it</span><span>→ LLM reads the result</span><span>↻ again</span></span>',0,0,'Replied, or out of rounds'],
 ['c','llm','Write the reply','Only if there are no words yet. Up to 2 tries.','“Please try that again”','Both came back empty','Got a reply'],
 ['d','','Answer check','Does the reply give an answer away, or set out a clue the LLM made up?','You see the reply','It’s clean','It does'],
 ['e','llm','Reword it','One chance, with the reason.',0,0,'Checked again'],
@@ -223,7 +223,7 @@ const P={1:{
 'You ask for another clue':['a r g gx','1 call to understand you. Code picks the clue and introduces it.'],
 'You type “I give up”':['a r g gx','Code asks first, in case the LLM misread you. Say yes, or tap Reveal, and you see the answer.'],
 'You share a theory':['a r g b d dx','The LLM tests your theory with tools, then answers. Usually 3 or more calls.'],
-'It keeps using tools':['a r g b c d dx','After 4 rounds the tools are taken away and it must reply in words.'],
+'It keeps using tools':['a r g b c d dx','After 8 rounds the tools are taken away and it must reply in words.'],
 'It gives the answer away':['a r g b d e f fx','Code catches the first reply. You see a clean second version, or a safe standard one.'],
 'It says nothing':['a r g b c cx','Two empty replies in a row, so you get an error and can try again.']}};
 for(const k of [1,2]){
@@ -244,10 +244,10 @@ $('stops').innerHTML=[
 ['Solver’s tool rounds','5','Told to stop, then asked for its explanation.'],
 ['Solver’s write-up','3 tries','No answer. A write-up in the wrong shape ends the tries early.'],
 ['Reading your message','1 try','If that fails, it is treated as just talk.'],
-['Tutor’s tool rounds','4','Asked to reply in words, without tools.'],
+['Tutor’s tool rounds','8','Asked to reply in words, without tools.'],
 ['Empty tutor reply','2 tries','You’re asked to try again.'],
 ['Answer given away, or a made-up clue','2 versions','You get a safe standard reply.'],
-['Same tool call twice','solver only','Not run again. It is told to try something else.'],
+['Same tool call twice','not run again','It is told to try something else.'],
 ['Long tool result','1,200 characters','Cut off there.'],
 ['Long LLM output','2,500 to 6,000 tokens','Cut off there, hidden thinking included. The tutor’s limit is 2,500.'],
 ['No response','60 seconds','Retried up to 5 times, then an error.'],
