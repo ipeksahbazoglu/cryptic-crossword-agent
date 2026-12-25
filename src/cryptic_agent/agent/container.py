@@ -6,13 +6,19 @@ The evidence is the lexicon, held to the same two standards as a charade (charad
                        for both parts, and an indicator between them that past clues used
                        for a container.
   looking for rivals   loose: the thesaurus counts too, a part may be any clue word as it
-                       is, and any words, wherever they stand, may be the indicator.
+                       is, and whatever words the parts leave, wherever they stand and
+                       split or not, may be the indicator. Another answer the clue
+                       explains by its own letters (an anagram, a hidden word...) is a
+                       rival as well, on the test tier 0 uses: letter_rivals().
+
+Neither search reads a part or definition of more than MAX_WORDS words, so a worksheet
+with a longer one is not checked: a rival like it could not be seen.
 
 The indicator does not say which part is outside: past clues use "in", "about" and others
 both ways, and the lexicon stores both under one name. So both ways round are tried, for
 an answer and for its rivals.
 
-Not found: a part that needs wordplay of its own, and an indicator that is split ("put A
+Not accepted: a part that needs wordplay of its own, and an indicator that is split ("put A
 in B") or not between the parts ("eating nothing, cat ...").
 """
 
@@ -20,15 +26,24 @@ from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 
 from cryptic_agent.agent.charade import (
+    MAX_WORDS,
     Part,
+    accepted_answers,
     accepted_letters,
     charade_words,
     definitions_for,
     in_clue_order,
     is_link,
+    letter_parses,
     letters_by_span,
 )
-from cryptic_agent.agent.fastpass import MAX_INDICATOR_WORDS, DefinitionHit, Span
+from cryptic_agent.agent.fastpass import (
+    MAX_INDICATOR_WORDS,
+    DefinitionHit,
+    Span,
+    clue_words,
+    fast_pass,
+)
 from cryptic_agent.lexicon.store import Lexicon
 from cryptic_agent.models import normalize_answer, normalize_phrase
 from cryptic_agent.tools.dictionary import Dictionary
@@ -66,6 +81,8 @@ def explain_container(
     nestings = set(_nestings(normalize_answer(produces)))
     found: list[tuple[Part, Part]] = []
     for cut in range(1, len(words)):
+        if max(cut, len(words) - cut) > MAX_WORDS:
+            continue
         first, second = " ".join(words[:cut]), " ".join(words[cut:])
         for outer, inner in ((first, second), (second, first)):
             makes_outer = accepted_letters(outer, lexicon, exclude_urls)
@@ -86,29 +103,45 @@ def fills_clue(rest: list[str], parts: tuple[Part, Part], indicator: str) -> boo
 
 
 def _indicator(
-    words: list[str],
-    gaps: list[Span],
-    lexicon: Lexicon,
-    exclude_urls: Collection[str],
-    *,
-    strict: bool,
+    words: list[str], gaps: list[Span], lexicon: Lexicon, exclude_urls: Collection[str]
 ) -> Span | None:
-    """The indicator among the words the parts leave (before, between and after them),
-    or None if there is none or a word that is not a link would be left over."""
-    for gap in gaps[1:2] if strict else gaps:
-        others = [w for g in gaps if g != gap for w in words[g.start : g.end]]
-        for size in range(gap.end - gap.start, 0, -1):
-            for start in range(gap.start, gap.end - size + 1):
-                left = words[gap.start : start] + words[start + size : gap.end]
-                if not all(is_link(w) for w in others + left):
-                    continue
-                text = " ".join(words[start : start + size])
-                if not strict or (
-                    size <= MAX_INDICATOR_WORDS
-                    and is_container_indicator(text, lexicon, exclude_urls)
-                ):
-                    return Span(start, start + size)
+    """The known container indicator between the parts, if only link words are left over."""
+    before, between, after = gaps
+    outside = [w for g in (before, after) for w in words[g.start : g.end]]
+    if not all(is_link(w) for w in outside):
+        return None
+    for size in range(MAX_INDICATOR_WORDS, 0, -1):
+        for start in range(between.start, between.end - size + 1):
+            left = words[between.start : start] + words[start + size : between.end]
+            text = " ".join(words[start : start + size])
+            if all(is_link(w) for w in left) and is_container_indicator(
+                text, lexicon, exclude_urls
+            ):
+                return Span(start, start + size)
     return None
+
+
+def letter_rivals(
+    clue: str,
+    enumeration: str,
+    dictionary: Dictionary,
+    lexicon: Lexicon,
+    *,
+    pattern: str | None,
+    exclude_urls: Collection[str],
+) -> set[str]:
+    """Answers a past clue's definition and indicated letter wordplay explain, with only
+    link words left over: what tier 0 could confirm."""
+    # As printed, and split at dashes too, which is how the parts of a container are read.
+    return {
+        candidate.answer
+        for text in {clue, " ".join(charade_words(clue))}
+        for candidate in fast_pass(
+            text, enumeration, dictionary, lexicon, pattern=pattern, exclude_urls=exclude_urls
+        ).strong
+        for definition, _, _ in letter_parses(candidate, clue_words(text))
+        if candidate.answer in accepted_answers(definition.text, lexicon, exclude_urls)
+    }
 
 
 def find_containers(
@@ -157,10 +190,17 @@ def find_containers(
                         Span(first.end, last.start),
                         Span(last.end, rest.end),
                     ]
-                    signal = _indicator(words, gaps, lexicon, exclude_urls, strict=strict)
-                    if signal is None:
+                    left = [i for g in gaps for i in range(g.start, g.end)]
+                    if strict:
+                        signal = _indicator(words, gaps, lexicon, exclude_urls)
+                        if signal is None:
+                            continue
+                        signals = list(range(signal.start, signal.end))
+                    elif left:
+                        signals = left
+                    else:
                         continue
-                    text = {s: " ".join(words[s.start : s.end]) for s in (a, b, signal)}
+                    text = {s: " ".join(words[s.start : s.end]) for s in (a, b)}
                     found.setdefault(
                         hit.answer,
                         Container(
@@ -169,13 +209,8 @@ def find_containers(
                             Part(text[a], outer),
                             Part(text[b], inner),
                             f"{text[first]} {text[last]}",
-                            text[signal],
-                            tuple(
-                                words[i]
-                                for g in gaps
-                                for i in range(g.start, g.end)
-                                if not signal.start <= i < signal.end
-                            ),
+                            " ".join(words[i] for i in signals),
+                            tuple(words[i] for i in left if i not in signals),
                         ),
                     )
     return list(found.values())

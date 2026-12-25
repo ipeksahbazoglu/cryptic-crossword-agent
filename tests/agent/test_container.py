@@ -10,8 +10,10 @@ from typing import Any, cast
 
 import pytest
 
+from cryptic_agent.agent import assemble
 from cryptic_agent.agent.assemble import solve_by_code
-from cryptic_agent.agent.container import explain_container, find_containers
+from cryptic_agent.agent.charade import find_charades
+from cryptic_agent.agent.container import explain_container, find_containers, letter_rivals
 from cryptic_agent.agent.fastpass import fast_pass
 from cryptic_agent.agent.verify import Verdict, verify
 from cryptic_agent.agent.worksheet import Worksheet
@@ -336,6 +338,120 @@ def test_an_excluded_puzzle_supplies_neither_part() -> None:
     for fodder in ("pet o", "cat nothing"):
         assert explain_container(fodder, "COAT", lore())
         assert explain_container(fodder, "COAT", lore(), (PUZZLE,)) == []
+
+
+SCRAP = "Scrap around in cut"
+SCRAP_WORDS = Dictionary(["joint", "scarp", "scrap"])
+
+
+def scrap(clue: str = SCRAP, **extra: dict[str, list[str]]) -> str:
+    """JO(IN)T, when "scrap" and "around" also make the anagram SCARP."""
+    known: dict[str, dict[str, list[str]]] = {
+        "past": {"scrap": ["JOT"], "cut": ["JOINT", "SCARP"]},
+        "signals": {"around": ["container", "anagram"]},
+    }
+    ws = sheet("Scrap in", "around", "cut", links=(), answer="JOINT")
+    ws = ws.model_copy(
+        update={"wordplay": [ws.wordplay[0].model_copy(update={"produces": "JOINT"})]}
+    )
+    return verify(ws, clue, "5", SCRAP_WORDS, lexicon=lore(**known | extra)).status
+
+
+def test_a_blocked_container_does_not_leave_its_rival_the_only_answer() -> None:
+    # The charade COL + T is supported too: verify() blocks COAT, so COLT must not win.
+    lexicon = lore(
+        past={"jacket": ["COAT", "COLT"], "cat eating": ["COL"]}, short={"nothing": ["O", "T"]}
+    )
+
+    assert [c.answer for c in find_charades(CLUE, "4", WORDS, lexicon, strict=True)] == ["COLT"]
+    assert by_verify(sheet(), lexicon=lexicon) == "pencilled"
+    assert by_tier_0(lexicon=lexicon) is None
+
+
+@pytest.mark.parametrize("clue", [SCRAP, "Scrap\u2014around in cut"])
+def test_a_rival_made_of_the_clues_own_letters_blocks_a_container(clue: str) -> None:
+    lexicon = lore(
+        past={"scrap": ["JOT"], "cut": ["JOINT", "SCARP"]},
+        signals={"around": ["container", "anagram"]},
+    )
+    found = fast_pass(clue, "5", SCRAP_WORDS, lexicon)
+
+    assert scrap(clue) == "pencilled"
+    assert solve_by_code(found, SCRAP_WORDS, lexicon) is None
+
+
+def test_a_letter_rival_needs_a_definition_an_indicator_and_only_links() -> None:
+    assert scrap(past={"scrap": ["JOT"], "cut": ["JOINT"]}) == "confirmed"
+    thesaurus = {"cut": ["SCARP"]}
+    past = {"scrap": ["JOT"], "cut": ["JOINT"]}
+    assert scrap(past=past, thesaurus=thesaurus) == "confirmed"  # as for any letter wordplay
+    assert scrap(signals={"around": ["container"]}) == "confirmed"
+
+
+def test_a_rivals_indicator_may_be_split() -> None:
+    # BO(A)T from "eating" and "cat", signalled by "Keeping ... inside".
+    clue = "Keeping cat eating nothing inside jacket"
+    lexicon = lore(
+        thesaurus={"cat": ["A"], "eating nothing": ["BOT"], "jacket": ["BOAT"]},
+    )
+
+    found = find_containers(clue, "4", WORDS, lexicon, strict=False)
+    assert {c.answer for c in found} == {"BOAT", "COAT"}
+
+
+LONG = "one two three four five six seven"  # past the caps of the rival search
+
+
+def test_a_part_or_definition_the_rival_search_cannot_see_is_unchecked() -> None:
+    lexicon = lore(past={"jacket": ["COAT"], LONG: ["CAT", "COAT"]})
+    part = checked(sheet(f"{LONG} nothing"), f"{LONG} eating nothing in jacket", lexicon)
+    meaning = checked(sheet(definition=LONG), f"Cat eating nothing in {LONG}", lexicon)
+
+    assert (part.status, meaning.status) == ("pencilled", "pencilled")
+    assert part.failed() == meaning.failed() == []
+
+
+def test_a_container_has_exactly_one_definition() -> None:
+    # "For" is a link word, so no other rule objects to calling it a definition.
+    ends = [{"text": "jacket", "position": "end"}, {"text": "For", "position": "start"}]
+    lexicon = lore(past={"jacket": ["COAT"], "for": ["COAT"]})
+
+    assert by_verify(sheet(definitions=ends), f"For {CLUE}", lexicon) == "pencilled"
+
+
+def test_crossing_letters_reach_the_strict_search() -> None:
+    lexicon = lore(past={"jacket": ["COAT", "COLT"]}, short={"nothing": ["O"]})
+
+    assert find_containers(CLUE, "4", WORDS, lexicon, strict=True, pattern="??L?") == []
+    assert by_tier_0(lexicon=lexicon, pattern="??L?") is None
+
+
+def test_tier_0_passes_crossing_letters_to_both_searches(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, str | None] = {}
+    for name in ("find_charades", "find_containers"):
+        monkeypatch.setattr(
+            assemble,
+            name,
+            lambda *a, name=name, pattern=None, **k: seen.update({name: pattern}) or [],
+        )
+
+    by_tier_0(pattern="C???")
+
+    assert seen == {"find_charades": "C???", "find_containers": "C???"}
+
+
+def test_a_letter_rival_leaves_only_link_words() -> None:
+    lexicon = lore(past={"cut": ["SCARP"]}, signals={"around": ["anagram"]})
+
+    def rivals(clue: str) -> set[str]:
+        return letter_rivals(clue, "5", SCRAP_WORDS, lexicon, pattern=None, exclude_urls=())
+
+    assert rivals("Scrap around for cut") == {"SCARP"}
+    assert rivals("Scrap around today cut") == set()
+
+
+def test_a_rival_still_needs_some_word_as_its_indicator() -> None:
+    assert find_containers("Cat nothing jacket", "4", WORDS, lore(), strict=False) == []
 
 
 def test_no_lexicon_no_container() -> None:

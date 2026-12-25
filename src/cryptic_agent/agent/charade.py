@@ -20,7 +20,14 @@ import re
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, replace
 
-from cryptic_agent.agent.fastpass import DefinitionHit, Span, definition_hits, fits
+from cryptic_agent.agent.fastpass import (
+    Candidate,
+    DefinitionHit,
+    Span,
+    WordplayHit,
+    definition_hits,
+    fits,
+)
 from cryptic_agent.lexicon.store import Lexicon
 from cryptic_agent.models import (
     enumeration_lengths,
@@ -73,6 +80,23 @@ def charade_words(clue: str) -> list[str]:
 
 def is_link(word: str) -> bool:
     return all(piece in LINK_WORDS for piece in normalize_phrase(word).split())
+
+
+def letter_parses(
+    candidate: Candidate, words: list[str]
+) -> Iterator[tuple[DefinitionHit, WordplayHit, list[str]]]:
+    """Each way a definition and indicated letter wordplay (an anagram, a hidden word...)
+    share out the whole clue, with the link words left over."""
+    for definition in candidate.definitions:
+        for wordplay in candidate.wordplay:
+            if wordplay.indicator_span is None:
+                continue
+            spans = (definition.span, wordplay.span, wordplay.indicator_span)
+            if any(definition.span.overlaps(s) for s in spans[1:]):
+                continue
+            left = [w for i, w in enumerate(words) if not any(s.start <= i < s.end for s in spans)]
+            if all(is_link(w) for w in left):
+                yield definition, wordplay, left
 
 
 def _variants(text: str) -> set[str]:

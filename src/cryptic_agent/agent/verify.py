@@ -22,8 +22,8 @@ The model's own confidence is never enough. An answer is CONFIRMED only when:
     separate words (CAR PAL for CAR PET at (3,3)),
   - if any step is a container: it is the only step, both parts have strict evidence, a
     known container indicator stands between them with only link words around, and the
-    clue explains no other answer as a container or a charade, even on loose evidence
-    (container.py),
+    clue explains no other answer as a container or a charade, even on loose evidence,
+    nor by its own letters as tier 0 would (container.py),
   - and the model itself is not unsure.
 Otherwise it is PENCILLED (fits, but not proven) or UNSURE (doesn't even fit).
 
@@ -49,6 +49,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from cryptic_agent.agent.charade import (
+    MAX_WORDS,
     _variants,
     accepted_answers,
     explain_part,
@@ -61,6 +62,7 @@ from cryptic_agent.agent.container import (
     fills_clue,
     find_containers,
     is_container_indicator,
+    letter_rivals,
 )
 from cryptic_agent.agent.worksheet import Worksheet, WorksheetStep
 from cryptic_agent.lexicon.store import Lexicon
@@ -286,6 +288,8 @@ def _synonym_problems(
             )
         )
         order = "one container with its indicator between the parts"
+        if size > MAX_WORDS:
+            problems.append("a definition too long to look for rivals of")
     if len(worksheet.definitions) != 1 or not in_place:
         problems.append(f"not one definition, then {order} and link words")
 
@@ -301,6 +305,10 @@ def _synonym_problems(
             exclude_urls=exclude_urls,
         )
         found |= {e.answer for e in explained}
+    if mechanism == "container":
+        found |= letter_rivals(
+            clue, enumeration, dictionary, lexicon, pattern=pattern, exclude_urls=exclude_urls
+        )
     if rivals := sorted(found - {normalize_answer(worksheet.answer)}):
         problems.append(f"the clue also explains {', '.join(rivals[:5])}")
     return problems
