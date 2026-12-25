@@ -6,10 +6,13 @@ The evidence is the lexicon, held to the same two standards as a charade (charad
                        for both parts, and an indicator between them that past clues used
                        for a container.
   looking for rivals   loose: the thesaurus counts too, a part may be any clue word as it
-                       is, and whatever words the parts leave, wherever they stand and
-                       split or not, may be the indicator. Another answer the clue
-                       explains by its own letters (an anagram, a hidden word...) is a
-                       rival as well, on the test tier 0 uses: letter_rivals().
+                       is, and any unbroken run of words, before, between or after the
+                       parts, may be the indicator. Another answer the clue explains by
+                       its own letters (an anagram, a hidden word...) is a rival as
+                       well, on the test tier 0 uses: letter_rivals().
+
+A rival with a split indicator ("keeping A inside B") is not looked for. Measured on 13,218
+scraped clues, that blocked 2 or 3 right answers of 82 and no wrong one.
 
 Neither search reads a part or definition of more than MAX_WORDS words, so a worksheet
 with a longer one is not checked: a rival like it could not be seen.
@@ -103,21 +106,28 @@ def fills_clue(rest: list[str], parts: tuple[Part, Part], indicator: str) -> boo
 
 
 def _indicator(
-    words: list[str], gaps: list[Span], lexicon: Lexicon, exclude_urls: Collection[str]
+    words: list[str],
+    gaps: list[Span],
+    lexicon: Lexicon,
+    exclude_urls: Collection[str],
+    *,
+    strict: bool,
 ) -> Span | None:
-    """The known container indicator between the parts, if only link words are left over."""
-    before, between, after = gaps
-    outside = [w for g in (before, after) for w in words[g.start : g.end]]
-    if not all(is_link(w) for w in outside):
-        return None
-    for size in range(MAX_INDICATOR_WORDS, 0, -1):
-        for start in range(between.start, between.end - size + 1):
-            left = words[between.start : start] + words[start + size : between.end]
-            text = " ".join(words[start : start + size])
-            if all(is_link(w) for w in left) and is_container_indicator(
-                text, lexicon, exclude_urls
-            ):
-                return Span(start, start + size)
+    """The indicator among the words the parts leave (before, between and after them),
+    or None if there is none or a word that is not a link would be left over."""
+    for gap in gaps[1:2] if strict else gaps:
+        others = [w for g in gaps if g != gap for w in words[g.start : g.end]]
+        for size in range(gap.end - gap.start, 0, -1):
+            for start in range(gap.start, gap.end - size + 1):
+                left = words[gap.start : start] + words[start + size : gap.end]
+                if not all(is_link(w) for w in others + left):
+                    continue
+                text = " ".join(words[start : start + size])
+                if not strict or (
+                    size <= MAX_INDICATOR_WORDS
+                    and is_container_indicator(text, lexicon, exclude_urls)
+                ):
+                    return Span(start, start + size)
     return None
 
 
@@ -190,17 +200,10 @@ def find_containers(
                         Span(first.end, last.start),
                         Span(last.end, rest.end),
                     ]
-                    left = [i for g in gaps for i in range(g.start, g.end)]
-                    if strict:
-                        signal = _indicator(words, gaps, lexicon, exclude_urls)
-                        if signal is None:
-                            continue
-                        signals = list(range(signal.start, signal.end))
-                    elif left:
-                        signals = left
-                    else:
+                    signal = _indicator(words, gaps, lexicon, exclude_urls, strict=strict)
+                    if signal is None:
                         continue
-                    text = {s: " ".join(words[s.start : s.end]) for s in (a, b)}
+                    text = {s: " ".join(words[s.start : s.end]) for s in (a, b, signal)}
                     found.setdefault(
                         hit.answer,
                         Container(
@@ -209,8 +212,13 @@ def find_containers(
                             Part(text[a], outer),
                             Part(text[b], inner),
                             f"{text[first]} {text[last]}",
-                            " ".join(words[i] for i in signals),
-                            tuple(words[i] for i in left if i not in signals),
+                            text[signal],
+                            tuple(
+                                words[i]
+                                for g in gaps
+                                for i in range(g.start, g.end)
+                                if not signal.start <= i < signal.end
+                            ),
                         ),
                     )
     return list(found.values())

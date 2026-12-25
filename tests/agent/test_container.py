@@ -388,17 +388,6 @@ def test_a_letter_rival_needs_a_definition_an_indicator_and_only_links() -> None
     assert scrap(signals={"around": ["container"]}) == "confirmed"
 
 
-def test_a_rivals_indicator_may_be_split() -> None:
-    # BO(A)T from "eating" and "cat", signalled by "Keeping ... inside".
-    clue = "Keeping cat eating nothing inside jacket"
-    lexicon = lore(
-        thesaurus={"cat": ["A"], "eating nothing": ["BOT"], "jacket": ["BOAT"]},
-    )
-
-    found = find_containers(clue, "4", WORDS, lexicon, strict=False)
-    assert {c.answer for c in found} == {"BOAT", "COAT"}
-
-
 LONG = "one two three four five six seven"  # past the caps of the rival search
 
 
