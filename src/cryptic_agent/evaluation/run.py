@@ -232,7 +232,7 @@ def format_report(summary: Summary) -> str:
         f"Tokens: {summary.tokens:,} ({summary.tokens // max(summary.total, 1):,} per clue)",
     ]
     if any(label != "no tier" for label in summary.by_tier):
-        lines += ["", "By tier (answered there; tokens include earlier tiers):"]
+        lines += ["", "By tier (answered there; tokens include every tier tried):"]
         for label, (right, total, tokens) in summary.by_tier.items():
             lines.append(
                 f"  {label:<18} {pct(right, total)}  {tokens // max(total, 1):>6,} tokens/clue"

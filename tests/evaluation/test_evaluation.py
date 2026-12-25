@@ -15,6 +15,7 @@ from cryptic_agent.evaluation.run import (
     run_evaluation,
     sample_clues,
     summarise,
+    to_row,
 )
 from cryptic_agent.extraction.table_parser import ParsedClue
 from cryptic_agent.lexicon.store import Lexicon
@@ -103,6 +104,15 @@ def test_run_records_rows_and_hides_each_clues_own_puzzle(lexicon: Lexicon, tmp_
 
     assert [r.right for r in rows] == [True, False]
     assert [c["excluded"] for c in FakeSolver.calls] == [["https://p/1"], ["https://p/2"]]
+
+
+def test_an_answer_kept_after_a_failure_is_scored_and_shows_the_error() -> None:
+    verdict = Verdict(answer="TREASON", status="pencilled", checks=[])
+    kept = SolveResult("x", "7", None, [], None, verdict, Usage(1, 1), error="503", tier=1)
+
+    row = to_row(clue(1, "anagram"), kept, 1.0, None)
+
+    assert (row.status, row.right, row.error, row.tier) == ("pencilled", True, "503", 1)
 
 
 def test_run_hides_a_reprint_of_the_clue_under_another_url(

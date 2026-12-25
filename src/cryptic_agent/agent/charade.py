@@ -17,10 +17,17 @@ their own (a reversed or beheaded synonym).
 """
 
 import re
-from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from collections.abc import Collection, Iterator, Mapping
+from dataclasses import dataclass, replace
 
-from cryptic_agent.agent.fastpass import DefinitionHit, Span, definition_hits, fits
+from cryptic_agent.agent.fastpass import (
+    Candidate,
+    DefinitionHit,
+    Span,
+    WordplayHit,
+    definition_hits,
+    fits,
+)
 from cryptic_agent.lexicon.store import Lexicon
 from cryptic_agent.models import (
     enumeration_lengths,
@@ -75,6 +82,23 @@ def is_link(word: str) -> bool:
     return all(piece in LINK_WORDS for piece in normalize_phrase(word).split())
 
 
+def letter_parses(
+    candidate: Candidate, words: list[str]
+) -> Iterator[tuple[DefinitionHit, WordplayHit, list[str]]]:
+    """Each way a definition and indicated letter wordplay (an anagram, a hidden word...)
+    share out the whole clue, with the link words left over."""
+    for definition in candidate.definitions:
+        for wordplay in candidate.wordplay:
+            if wordplay.indicator_span is None:
+                continue
+            spans = (definition.span, wordplay.span, wordplay.indicator_span)
+            if any(definition.span.overlaps(s) for s in spans[1:]):
+                continue
+            left = [w for i, w in enumerate(words) if not any(s.start <= i < s.end for s in spans)]
+            if all(is_link(w) for w in left):
+                yield definition, wordplay, left
+
+
 def _variants(text: str) -> set[str]:
     text = text.strip(" ,.;:!?'\"‘’“”")
     return {text, text.removesuffix("'s").removesuffix("’s")}  # 's is often "is"
@@ -115,7 +139,7 @@ def accepted_letters(text: str, lexicon: Lexicon, exclude_urls: Collection[str])
 # --- finding charades ---
 
 
-def _letters_by_span(
+def letters_by_span(
     words: list[str], lexicon: Lexicon, exclude_urls: Collection[str], *, strict: bool
 ) -> dict[Span, set[str]]:
     """Every string of letters each run of words can stand for."""
@@ -161,7 +185,7 @@ def explain_part(
     words = charade_words(fodder)
     if not all(normalize_answer(w) for w in words):
         return None  # a number: no evidence here accounts for it
-    known = _letters_by_span(words, lexicon, exclude_urls, strict=True)
+    known = letters_by_span(words, lexicon, exclude_urls, strict=True)
     found = _split(words, Span(0, len(words)), normalize_answer(produces), known, whole)
     return found[0] if found else None
 
@@ -174,6 +198,33 @@ def in_clue_order(words: list[str], fodders: list[list[str]]) -> bool:
     if size and words[:size] == fodders[0] and in_clue_order(words[size:], fodders[1:]):
         return True
     return is_link(words[0]) and in_clue_order(words[1:], fodders)
+
+
+def definitions_for(
+    words: list[str],
+    enumeration: str,
+    dictionary: Dictionary,
+    lexicon: Lexicon,
+    *,
+    strict: bool,
+    pattern: str | None,
+    exclude_urls: Collection[str],
+) -> Iterator[tuple[DefinitionHit, Span]]:
+    """Each answer a definition at either end may mean, and the words left for wordplay."""
+    length = sum(enumeration_lengths(enumeration))
+    for hit in definition_hits(words, length, lexicon, exclude_urls, max_words=MAX_WORDS):
+        answer = normalize_answer(hit.answer)
+        if not fits(dictionary, answer, enumeration, pattern):
+            # A rival need only be as real as verify() asks: CAR PAL (3,3), word by word.
+            if strict or not check_answer(dictionary, answer, enumeration).valid:
+                continue
+            if pattern and not matches_pattern(answer, pattern):
+                continue
+        if strict and answer not in accepted_answers(hit.text, lexicon, exclude_urls):
+            continue
+        at_start = hit.span.start == 0
+        rest = Span(hit.span.end, len(words)) if at_start else Span(0, hit.span.start)
+        yield replace(hit, answer=answer), rest
 
 
 def find_charades(
@@ -192,24 +243,20 @@ def find_charades(
     counts too, which is how to look for rivals.
     """
     words = charade_words(clue)
-    known = _letters_by_span(words, lexicon, exclude_urls, strict=strict)
+    known = letters_by_span(words, lexicon, exclude_urls, strict=strict)
     found: dict[str, Charade] = {}
-    length = sum(enumeration_lengths(enumeration))
-    for hit in definition_hits(words, length, lexicon, exclude_urls, max_words=MAX_WORDS):
-        answer = normalize_answer(hit.answer)
-        if answer in found:
+    for hit, rest in definitions_for(
+        words,
+        enumeration,
+        dictionary,
+        lexicon,
+        strict=strict,
+        pattern=pattern,
+        exclude_urls=exclude_urls,
+    ):
+        if hit.answer in found:
             continue  # the first parse is kept
-        if not fits(dictionary, answer, enumeration, pattern):
-            # A rival need only be as real as verify() asks: CAR PAL (3,3), word by word.
-            if strict or not check_answer(dictionary, answer, enumeration).valid:
-                continue
-            if pattern and not matches_pattern(answer, pattern):
-                continue
-        if strict and answer not in accepted_answers(hit.text, lexicon, exclude_urls):
-            continue
-        at_start = hit.span.start == 0
-        rest = Span(hit.span.end, len(words)) if at_start else Span(0, hit.span.start)
-        split = _split(words, rest, answer, known, answer)
+        split = _split(words, rest, hit.answer, known, hit.answer)
         if split is not None:
-            found[answer] = Charade(answer, hit, *split)
+            found[hit.answer] = Charade(hit.answer, hit, *split)
     return list(found.values())

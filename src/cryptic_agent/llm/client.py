@@ -95,6 +95,11 @@ class InvalidToolCallError(LLMError):
     """
 
 
+class RequestTooLargeError(LLMError):
+    """The request alone is over the per-minute token limit, so waiting won't help:
+    send a shorter one."""
+
+
 class RateLimitedError(LLMError):
     """Out of quota even after retries (e.g. the free tier's 200,000 tokens per day).
 
@@ -235,6 +240,8 @@ class GroqClient:
         except groq.RateLimitError as exc:  # the daily quota, or still limited after waiting
             raise RateLimitedError(str(exc)) from exc
         except groq.APIError as exc:  # timeouts, 5xx after retries
+            if isinstance(exc, groq.APIStatusError) and exc.status_code == 413:
+                raise RequestTooLargeError(str(exc)) from exc
             raise LLMError(f"{type(exc).__name__}: {exc}") from exc
         self.budget.update(raw.headers)
         response = raw.parse()

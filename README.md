@@ -168,12 +168,13 @@ Guardian cryptics, with no confirmed answer wrong in either.
 
 ## Limits
 
-- **Free-tier quota.** The model runs on Groq's free tier: 8,000 tokens a minute
-  and 200,000 a day. A hard clue can use over 20,000 tokens, so only a few dozen
-  solves fit in a day.
-- **Not every mechanism can be checked by code yet.** Containers, deletions,
-  homophones and double definitions are solved but stay "pencilled". So do charades
-  (CAR + PET) unless past clues back every part and no other charade fits.
+- **Free-tier quota.** The model runs on Groq's free tier: 8,000 tokens a minute,
+  200,000 tokens a day and 100 requests a day. A hard clue can use over 20,000 tokens
+  and up to 14 requests, so about 7 hard clues fit in a day.
+- **Not every mechanism can be checked by code yet.** Homophones and
+  double definitions are solved but stay "pencilled", as do some deletions. So do
+  charades (CAR + PET) and containers (C(O)AT) unless past clues back every part and no
+  other answer fits; a container mixed with other wordplay is never confirmed.
 - **Older blog layouts.** The parser reads about 90% of Guardian posts from 2014
   on; earlier posts use layouts it does not handle.
 
