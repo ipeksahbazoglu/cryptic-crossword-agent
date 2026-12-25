@@ -2,11 +2,16 @@ import argparse
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
 from cryptic_agent import cli, config
+from cryptic_agent.agent.solver import SolveResult
+from cryptic_agent.agent.verify import Verdict
+from cryptic_agent.agent.worksheet import Worksheet
 from cryptic_agent.lexicon.sources import Source
+from cryptic_agent.llm.client import Usage, UsageTotals
 from cryptic_agent.scraper.client import CategoryNotFoundError, WordPressClient
 
 
@@ -58,6 +63,33 @@ def test_missing_api_key_is_reported_without_traceback(
 
     assert cli.main(["solve", "--clue", "Senator arranged crime", "--enumeration", "7"]) == 2
     assert f"{config.API_KEY_ENV_VAR} is not set" in capsys.readouterr().err
+
+
+def test_solve_shows_the_worksheet_and_the_error_that_came_after_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sheet = Worksheet(
+        answer="TREASON",
+        definitions=[],
+        wordplay=[],
+        link_words=[],
+        confidence="pencilled",
+        alternatives=[],
+    )
+    verdict = Verdict(answer="TREASON", status="pencilled", checks=[])
+    kept = SolveResult("x", "7", None, [], sheet, verdict, Usage(), error="503 down", tier=1)
+    for name in ("Dictionary", "Lexicon", "Toolbox", "GroqClient"):
+        monkeypatch.setattr(cli, name, MagicMock())
+    monkeypatch.setattr(
+        cli, "Solver", MagicMock(return_value=MagicMock(solve=lambda *a, **k: kept))
+    )
+    monkeypatch.setattr(cli.GroqClient.return_value, "totals", UsageTotals())  # type: ignore[attr-defined]
+
+    assert cli.main(["solve", "--clue", "Senator arranged crime", "--enumeration", "7"]) == 0
+
+    printed = capsys.readouterr()
+    assert "TREASON  [PENCILLED]  (tier 1" in printed.out
+    assert "503 down" in printed.err
 
 
 class _StubWordPress(WordPressClient):

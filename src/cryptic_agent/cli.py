@@ -120,6 +120,8 @@ def _solve(args: argparse.Namespace) -> int:
     if result.verdict is None or result.worksheet is None:
         print(f"\nNo valid worksheet: {result.error}", file=sys.stderr)
         return 1
+    if result.error:  # the agent failed, but tier 1 left a worksheet
+        print(f"\nThe agent failed, so this is the first attempt: {result.error}", file=sys.stderr)
     verdict, worksheet = result.verdict, result.worksheet
     tier = {0: "code only", 1: "one model call", 2: "the agent"}.get(result.tier or 0, "")
     print(f"\nANSWER: {verdict.answer}  [{verdict.status.upper()}]  (tier {result.tier}: {tier})")

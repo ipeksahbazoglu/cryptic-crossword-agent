@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from cryptic_agent.agent.solver import SYSTEM_PROMPT, Solver, Step
+from cryptic_agent.agent.solver import MAX_ROUNDS, SYSTEM_PROMPT, Solver, Step
 from cryptic_agent.agent.tools import Toolbox
 from cryptic_agent.agent.worksheet import WORKSHEET_SCHEMA, Worksheet
 from cryptic_agent.lexicon.store import Lexicon
@@ -16,6 +16,7 @@ from cryptic_agent.llm.client import (
     InvalidToolCallError,
     LLMError,
     RateLimitedError,
+    RequestTooLargeError,
     ScriptedLLM,
     StructuredOutputError,
     ToolCall,
@@ -147,6 +148,21 @@ def test_rounds_are_capped(toolbox: Toolbox) -> None:
     assert len(llm.requests) == 3  # 2 rounds + the worksheet
     assert llm.requests[-1]["messages"][-2] == {"role": "user", "content": "Stop using tools now."}
     assert result.answer == "TREASON"
+
+
+@pytest.mark.parametrize("limit", [None, 2])
+def test_the_model_is_told_the_round_limit_it_gets(toolbox: Toolbox, limit: int | None) -> None:
+    rounds = limit or MAX_ROUNDS
+    looping = [
+        tool_reply(ToolCall(f"c{i}", "reverse_letters", {"text": "x"})) for i in range(rounds)
+    ]
+    llm = ScriptedLLM([*looping, text_reply(json.dumps(WORKSHEET))])
+    more: dict[str, Any] = {} if limit is None else {"max_rounds": limit}
+
+    Solver(llm, toolbox, strategy="agent", **more).solve("Senator arranged crime", "7")
+
+    assert f"You have {rounds} rounds" in llm.requests[0]["messages"][1]["content"]
+    assert len(llm.requests) == rounds + 1  # and the worksheet
 
 
 def test_an_invalid_worksheet_is_an_error_not_a_crash(toolbox: Toolbox) -> None:
@@ -395,3 +411,105 @@ def test_a_repeated_tool_call_is_answered_with_a_nudge_not_run_again(toolbox: To
     first, second = [s.result for s in result.steps if s.kind == "tool"]
     assert "PARTS" in first
     assert "already made exactly this call" in second and "PARTS" not in second
+
+
+# --- when tier 2 goes wrong, tier 1's work is kept -----------------------------------
+
+DOUBTFUL = WORKSHEET | {"confidence": "pencilled"}  # tier 1's: right, but not confirmed
+MISFIT = WORKSHEET | {"answer": "CRIME"}  # tier 2's: the wrong length, so "unsure"
+UNREADABLE: list[Completion | Exception] = [
+    text_reply("no idea"),
+    *[StructuredOutputError("json_validate_failed")] * 3,
+]
+
+
+@pytest.mark.parametrize(
+    ("tier_2", "error"),
+    [
+        pytest.param([LLMError("InternalServerError: 503")], "503", id="the API failed"),
+        pytest.param(UNREADABLE, "valid worksheet", id="no worksheet"),
+        pytest.param([RequestTooLargeError("413")] * 4, "valid worksheet", id="always too large"),
+    ],
+)
+def test_a_failed_tier_2_keeps_tier_1s_worksheet(
+    toolbox: Toolbox, tier_2: list[Completion | Exception], error: str
+) -> None:
+    llm = ScriptedLLM([text_reply(json.dumps(DOUBTFUL)), *tier_2])
+
+    result = Solver(llm, toolbox).solve("Senator arranged crime", "7")
+
+    assert (result.answer, result.tier) == ("TREASON", 1)
+    assert result.worksheet == Worksheet.model_validate(DOUBTFUL)
+    assert result.verdict is not None and result.verdict.status == "pencilled"
+    assert error in result.error
+    assert result.usage.total_tokens == llm.totals.prompt_tokens + llm.totals.completion_tokens
+
+
+def test_a_failed_tier_2_does_not_improve_tier_1s_verdict(toolbox: Toolbox) -> None:
+    llm = ScriptedLLM([text_reply(json.dumps(MISFIT)), LLMError("503")])
+
+    result = Solver(llm, toolbox).solve("Senator arranged crime", "7")
+
+    assert result.verdict is not None and result.verdict.status == "unsure"
+
+
+def test_running_out_of_quota_in_tier_2_is_still_raised(toolbox: Toolbox) -> None:
+    llm = ScriptedLLM([text_reply(json.dumps(DOUBTFUL)), RateLimitedError("per day")])
+
+    with pytest.raises(RateLimitedError):
+        Solver(llm, toolbox).solve("Senator arranged crime", "7")
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "kept"),
+    [
+        (DOUBTFUL, MISFIT, 1),  # an answer that fits beats one that does not
+        (MISFIT, MISFIT, 2),
+        (DOUBTFUL, DOUBTFUL, 2),
+    ],
+)
+def test_a_pencilled_tier_1_beats_an_unsure_tier_2(
+    toolbox: Toolbox, first: dict[str, Any], second: dict[str, Any], kept: int
+) -> None:
+    llm = ScriptedLLM(
+        [text_reply(json.dumps(first)), tool_reply(ToolCall("s1", "submit_answer", second))]
+    )
+
+    result = Solver(llm, toolbox).solve("Senator arranged crime", "7")
+
+    assert (result.tier, result.error) == (kept, "")
+
+
+def test_a_request_that_grew_too_large_ends_the_loop_with_older_results_cut(
+    toolbox: Toolbox,
+) -> None:
+    long_text = "strap" * 100
+    llm = ScriptedLLM(
+        [
+            tool_reply(ToolCall("c1", "reverse_letters", {"text": long_text})),
+            tool_reply(ToolCall("c2", "reverse_letters", {"text": long_text + "s"})),
+            RequestTooLargeError("413 Request too large"),
+            text_reply(json.dumps(WORKSHEET)),
+        ]
+    )
+
+    result = Solver(llm, toolbox, strategy="agent").solve("Senator arranged crime", "7")
+
+    assert result.verdict is not None and result.verdict.status == "confirmed"
+    last = llm.requests[-1]
+    assert last["tools"] is None and last["json_schema"] == WORKSHEET_SCHEMA
+    older, newest = [m["content"] for m in last["messages"] if m["role"] == "tool"]
+    assert len(older) < 250 < len(newest)
+    assert last["messages"][-2] == {"role": "user", "content": "Stop using tools now."}
+    assert any(s.text.endswith("rejected") for s in result.steps if s.kind == "call")
+
+
+def test_a_worksheet_request_too_large_to_shorten_is_not_sent_again_as_it_is(
+    toolbox: Toolbox,
+) -> None:
+    llm = ScriptedLLM([RequestTooLargeError("413"), text_reply(json.dumps(WORKSHEET))])
+
+    result = Solver(llm, toolbox).solve("Senator arranged crime", "7")
+
+    assert (result.answer, result.tier) == ("TREASON", 1)
+    assert [r["max_tokens"] for r in llm.requests] == [6000, 3000]  # the smaller one only
