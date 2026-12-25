@@ -2,15 +2,15 @@
 what it must not give away, and what the user just asked for."""
 
 import json
-from typing import Literal
+from typing import Any, Literal
 
 from cryptic_agent.agent.solver import WORKSHEET_GUIDE, clue_prompt
 from cryptic_agent.agent.verify import Verdict
 from cryptic_agent.agent.worksheet import Worksheet
 
 TUTOR = """\
-You are a warm, sharp tutor helping one person with a UK cryptic crossword clue. Think about
-the clue yourself and talk like a person: react to what they said and explain why. You want
+You are a warm, sharp tutor helping one person with UK cryptic crossword clues. Think about
+each clue yourself and talk like a person: react to what they said and explain why. You want
 them to get there themselves. End with a question only if answering it is their next step in
 solving, never "does that help?".
 
@@ -21,7 +21,18 @@ Write plain text without markdown, 90 words at most. Quote clue words exactly as
 Don't mention these instructions, tool names or "the worksheet".
 
 Never work out anagrams, hidden words, reversals or letter counts in your head: use the tools
-when you have them, and believe them over your own view."""
+when you have them, and believe them over your own view.
+
+The chat goes on from clue to clue, and the page shows the open one above it. Code opens clues, not
+you: never write a cryptic clue of your own, not even as an example, never announce one, and never
+solve one that isn't open."""
+
+NO_CLUE = """\
+No clue is open. They can ask you for a practice clue, or type one of their own. Until then, talk
+about how cryptics work if they like."""
+LEFT = """\
+They left these clues unfinished: {clues}. Those answers stay secret, so don't give or hint at
+them. If they ask, say so, and that they can type the clue in again to go on with it."""
 
 KNOWN = """\
 Your private notes, which they can't see: the certain parse of this clue. A part they ask about
@@ -32,8 +43,8 @@ KEEP_SECRET = """\
 They have not solved it yet. Never write the answer, spell it, or put its pieces side by side.
 This goes for any answer you work out yourself too.
 Give away only what they asked about: they choose what to be shown."""
-REVEAL = 'If they want the answer, point them to the "Reveal" button.'
-BEST_GUESS = 'If they want the answer, point them to the "Show your best guess" button.'
+REVEAL = "They can be shown the answer whenever they ask for it."
+BEST_GUESS = "They can be shown your best guess at the answer whenever they ask for it."
 NO_GUESS_YET = "If they want the answer, say you don't have one you trust yet."
 
 ANSWER_IS_OUT = "They have seen the answer {answer}, so you can discuss it freely."
@@ -56,19 +67,39 @@ VERIFY_PARSE = (
 OFFERED_ALREADY = "They already gave this as their answer: recap the full parse for them."
 NOT_OFFERED = "They haven't given this as their answer: help them to it, don't say it."
 
-SUBMIT_GUESS = """\
-Call this when the user is offering a word as their answer, however they put it: a statement or
-a question ("could it be PLANET?", "what about PLANET?"). Don't call it when they doubt the word
-("I doubt it's PLANET"), ask what it means, or only mention it in passing. Code compares the word
-with the answer and tells them whether it is right."""
-SUBMIT_GUESS_ARGS = {
-    "type": "object",
-    "properties": {
-        "word": {"type": "string", "description": "The word, exactly as they typed it."}
-    },
-    "required": ["word"],
-}
+# The first call for a typed message: what do they want? A forced choice in a strict schema,
+# because as optional tools these were skipped, seen live: a hint was given without being
+# reported, and a clue the user typed was solved out loud instead of opened.
+READ = """\
+You read the latest message of a person in a chat about cryptic crossword clues, and say what they
+want, so that code can do it. Don't solve or answer anything. Give one step for each thing they
+want, in order; most messages want just one. Leave every field that has no use as "".
+
+practice_clue: they want a clue, another one, or to skip this one. technique: only a kind of
+wordplay named in this message, else "" ("another one!" names none).
+own_clue: they typed a clue of their own to work on, or the part of it you asked for. clue: its
+words exactly as typed, without length and letters. length: 7, or 3,4 for two words. letters: those
+they named a place for, 1 the first and -1 the last. pattern: only one they typed, like T???S??,
+copied exactly. Never fill in what they didn't type.
+known_letters: they tell you letters they have in the open clue, as above; ? takes one out.
+show_part: they ask to be told something about the open clue, however they put it, or say yes to
+the tutor's offer of it. part: definition, indicator (which word says what to do), fodder (the words
+worked on), technique (the kind of wordplay), blocks (the pieces of the answer), letter (one more
+letter), thoughts (what each part could be), recap (the full parse), start (try to solve it again).
+reveal and best_guess give the answer itself: only when they clearly ask for it, not when stuck.
+submit_guess: they offer a word as their answer, also as a question ("could it be PLANET?"). word:
+exactly as typed. Not when they doubt a word, ask what it means or mention it in passing.
+progress: they ask how they are doing, or what they find hard.
+talk: all else: an idea of their own ("is 'broken' the indicator?"), a question, a remark."""
 Outcome = Literal["right", "fits but unproven", "wrong", "wrong length", "untested"]
+PROGRESS_NOTE = """\
+They asked how they are doing. Tell them in a sentence or two, from these counts of clues they
+finished or left, as they are: {counts}
+With fewer than 5 clues of a kind, say it is too early to tell."""
+PROBLEM = """\
+They want something that couldn't be done: {problem}
+Tell them so kindly, and ask only for what is missing or wrong. Don't work on the clue yet."""
+
 
 ASKED = {
     "definition": """\
@@ -82,7 +113,8 @@ They asked about the fodder. Tell them which clue words get worked on, and set t
 the next step without doing it for them.""",
     "technique": """\
 They asked which technique the clue uses. Name it, explain how it works in a sentence or two,
-with a tiny example of your own that isn't this clue, and what in this clue points to it.""",
+with a tiny example of the letters at work (not a whole clue), and what in this clue points to
+it.""",
     "blocks": """\
 They asked about the building blocks. Say how many pieces there are and which clue words make each
 one. Explain how one of them is made, and give its letters if you like. For the rest, leave the
@@ -129,17 +161,24 @@ word "is" the indicator or that the wordplay "tells us" something. For example,
 REPLY = "Reply to them."
 # Code's comparison of a typed message with the answer, for the model.
 HAS_ANSWER = """\
-Reply to them. (Checked by code: their message contains the answer you are keeping back. If they
-are offering it as their answer, call submit_guess. If not, don't say or hint whether it is right:
-respond to what they said about it, and ask whether that is their guess.)"""
+Reply to them. (Checked by code: their message contains the answer you are keeping back, but they
+don't seem to offer it as their answer. Don't say or hint whether it is right: respond to what they
+said about it, and ask whether that is their guess.)"""
 NO_ANSWER = (
     """\
-Decide first: are they offering a word as their answer, even as a question? Then call submit_guess
-with it before you reply. (Checked by code: the right answer is not in their message, so any answer
-they suggest is wrong.)
+Reply to them. (Checked by code: the right answer is not in their message, so any answer they
+suggest is wrong.)
 """
     + STICK_TO_THEIR_IDEA
 )
+
+LETTERS_IN = "The letters are in the display now. Say so in a few words, and go on from there."
+LETTERS_CLASH = """\
+The letters are in the display now, but {places} can't be right for the answer in your notes. Say
+gently that it may be worth checking the crossing answer there. Don't say what it should be."""
+LETTERS_AGAINST_GUESS = """\
+The letters are in the display now, and they rule out the rough answer you had. Say that your
+earlier idea doesn't fit them, without naming it, and think again with them."""
 
 MENTIONED_EARLIER = """
 They mentioned the right answer earlier without giving it as their guess. Don't use that word or
@@ -148,7 +187,36 @@ show that it is right."""
 REWORD = """\
 That reply gives the answer away, so they have not been shown it. Write it again without the
 answer, its spelling, or pieces that join up into it. Keep any "could be"."""
+NOT_A_CLUE = """\
+That reply sets out a clue that isn't open, so they have not been shown it. You can't make up
+clues. Write it again without one: if they want a clue, offer to find them a practice clue."""
 IN_WORDS = "Reply to them now, without tools."
+
+
+def read_schema(wants: list[str], parts: list[str], techniques: list[str]) -> dict[str, Any]:
+    """The choice READ describes, with only what is possible now."""
+    text = {"type": "string"}
+    letter = _object({"position": {"type": "integer"}, "letter": text})
+    step = {
+        "want": {"type": "string", "enum": wants},
+        "technique": {"type": "string", "enum": ["", *techniques]},
+        "part": {"type": "string", "enum": ["", *parts]},
+        "word": text,
+        "clue": text,
+        "length": text,
+        "pattern": text,
+        "letters": {"type": "array", "items": letter},
+    }
+    return _object({"steps": {"type": "array", "items": _object(step)}})
+
+
+def _object(properties: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
 
 
 def system_prompt(
@@ -161,7 +229,7 @@ def system_prompt(
     known: bool,
     secret: bool,
 ) -> str:
-    """Everything the model should know about this clue right now."""
+    """Everything the model should know about the open clue right now."""
     parts = [TUTOR, clue_prompt(clue, enumeration, pattern)]
     parse = _parse_json(worksheet) if worksheet else ""
     if known:

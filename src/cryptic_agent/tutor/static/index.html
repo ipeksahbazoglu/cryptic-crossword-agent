@@ -11,87 +11,45 @@
   <body>
     <header class="band masthead">
       <h1>Clue by Clue</h1>
-      <nav aria-label="Start a clue">
-        <button type="button" id="new-practice">Practice</button>
-        <button type="button" id="new-own">My own clue</button>
-        <button type="button" id="show-stats">Your progress</button>
-      </nav>
+      <button type="button" id="show-stats" class="link">Your progress</button>
     </header>
 
     <main>
-      <p id="warning" class="warning" role="alert" hidden></p>
-
       <section id="stats" hidden>
         <div class="band hero">
           <h2 id="stats-title" tabindex="-1">Your progress</h2>
           <p>How each kind of wordplay has gone. A clue counts once, however often you play it.</p>
-          <button type="button" id="back" hidden>Back to your clue</button>
+          <button type="button" id="back">Back to the chat</button>
         </div>
         <div id="stats-list" class="stats-list"></div>
       </section>
 
-      <section id="welcome">
-        <div class="band hero">
-          <h2>What are we solving?</h2>
-          <p>
-            Work through a cryptic clue with a tutor who hints, asks and listens to your theories.
-            The answer stays hidden until you solve it or ask for it.
-          </p>
-        </div>
-        <div class="starts">
-          <div class="box">
-            <h3>Practice</h3>
-            <p>A clue I know inside out. Ask about any part of it, or just start guessing.</p>
-            <button type="button" id="start-practice" class="primary">Give me a clue</button>
+      <div id="tutor">
+        <section id="display" class="band display" aria-label="The clue" data-state="empty">
+          <p id="empty" class="empty">Your clue will appear here. Ask for one below, or type your own.</p>
+          <div id="open-clue" hidden>
+            <p id="clue" class="clue" aria-live="polite"></p>
+            <ul id="legend" class="legend" aria-label="Parts found so far"></ul>
+            <div id="cells" class="cells" role="img"></div>
+            <p id="status" class="status"></p>
           </div>
-          <form id="own-form" class="box" autocomplete="off">
-            <h3>My own clue</h3>
-            <p>I'll try to solve it first, then we work on it together.</p>
-            <label for="own-clue">Clue</label>
-            <textarea id="own-clue" rows="2" maxlength="250" required
-              placeholder="Type it exactly as printed"></textarea>
-            <div class="pair">
-              <div>
-                <label for="own-enumeration">Answer length</label>
-                <input id="own-enumeration" maxlength="60" placeholder="7 or 3,4" />
-              </div>
-              <div>
-                <label for="own-pattern">Letters you have (optional)</label>
-                <input id="own-pattern" maxlength="80" placeholder="T?E?S?N" />
-              </div>
-            </div>
-            <button type="submit" class="primary">Work on this clue</button>
-          </form>
-        </div>
-        <p id="start-error" class="start-error" role="alert"></p>
-      </section>
+        </section>
 
-      <section id="session" hidden>
-        <div class="band clue-band">
-          <h2 class="visually-hidden">The clue</h2>
-          <p id="clue" class="clue"></p>
-          <ul id="legend" class="legend" aria-label="Parts found so far"></ul>
-          <form id="answer-form" autocomplete="off">
-            <div id="boxes" class="boxes" role="group" aria-label="Your answer"></div>
-            <button type="submit" id="check">Check</button>
-          </form>
-        </div>
-
-        <div class="talk">
-          <h2 class="visually-hidden">Chat</h2>
-          <div id="chat" class="chat" role="log" aria-live="polite" aria-label="Chat"></div>
+        <section class="talk" aria-label="Chat">
+          <div id="chat" class="chat" role="log" aria-live="polite" aria-label="Messages"></div>
+          <div id="options" class="options" role="group" aria-label="Suggested replies"></div>
           <p id="progress" class="progress" role="status" hidden></p>
-        </div>
+        </section>
 
         <div class="controls">
-          <div id="options" class="options" role="group" aria-label="Ask about"></div>
+          <p id="warning" class="warning" role="alert" hidden></p>
           <form id="message-form" class="message-form" autocomplete="off">
             <label for="message" class="visually-hidden">Message the tutor</label>
-            <input id="message" maxlength="500" placeholder="A guess, a question, a theory…" />
+            <input id="message" maxlength="500" placeholder="A clue, a guess, a question, a theory…" />
             <button type="submit" class="primary">Send</button>
           </form>
         </div>
-      </section>
+      </div>
     </main>
   </body>
 </html>

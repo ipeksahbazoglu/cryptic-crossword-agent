@@ -81,7 +81,7 @@ button:disabled { opacity: 0.45; cursor: default; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .band :focus-visible { outline-color: var(--focus-on-band); }
 
-input, textarea {
+input {
   width: 100%;
   min-height: 44px;
   padding: 8px 12px;
@@ -91,14 +91,11 @@ input, textarea {
   border-radius: 3px;
   font: 1rem/1.4 var(--sans);
 }
-textarea { resize: vertical; }
 ::placeholder { color: var(--muted); opacity: 1; }
-label { display: block; margin-bottom: 4px; font-weight: 600; }
 
 /* --- the warning and progress --- */
 
-.warning { padding: 12px var(--gutter); color: var(--warning); background: var(--soft); font-weight: 600; }
-.controls .warning { margin-bottom: 10px; padding: 0; }
+.warning { margin-bottom: 10px; color: var(--warning); font-weight: 600; }
 
 .stats-list {
   display: grid;
@@ -115,7 +112,7 @@ label { display: block; margin-bottom: 4px; font-weight: 600; }
 .stat.good .bar i { background: var(--band); }
 .stat.hard .bar i { background: var(--warning); }
 
-/* --- start --- */
+/* --- the header --- */
 
 .masthead {
   display: flex;
@@ -126,30 +123,21 @@ label { display: block; margin-bottom: 4px; font-weight: 600; }
   padding-block: 14px;
 }
 .masthead h1 { font-size: 1.4rem; }
-.masthead nav { display: flex; gap: 8px; }
+button.link { padding-inline: 4px; border: 0; text-decoration: underline; text-underline-offset: 0.2em; }
 
 .hero { padding-block: clamp(20px, 4vw, 44px) clamp(28px, 5vw, 60px); }
 .hero h2 { font-size: clamp(2.1rem, 6vw, 3.2rem); }
 .hero p { max-width: 58ch; margin-top: 14px; font-size: 1.1rem; }
 
-.starts {
-  display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-  gap: 20px;
-  align-items: start;
-  padding: clamp(28px, 4vw, 48px) var(--gutter) 0;
-}
 .box { padding: 20px; border: 2px solid var(--line); border-radius: 4px; }
 .box h3 { margin-bottom: 6px; font-size: 1.35rem; }
-.box > p { margin-bottom: 18px; }
-.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 14px 0 18px; }
-.pair > div { display: flex; flex-direction: column; justify-content: flex-end; }
-.start-error { min-height: 1.55em; padding: 16px var(--gutter) 40px; color: var(--warning); font-weight: 600; }
 
 /* --- the clue --- */
 
-main, #session { display: flex; flex: 1; flex-direction: column; }
-.clue-band { position: sticky; top: 0; z-index: 2; padding-block: 14px 20px; }
+main, #tutor { display: flex; flex: 1; flex-direction: column; }
+.display { position: sticky; top: 0; z-index: 2; padding-block: 14px 16px; }
+.empty { font-size: 1.1rem; }
+.status { margin-top: 10px; font-size: 0.95rem; }
 .clue { margin-bottom: 10px; font-size: clamp(1.45rem, 5vw, 2.4rem); font-weight: 800; line-height: 1.35; letter-spacing: -0.015em; }
 .clue .length { font-weight: 400; }
 
@@ -169,26 +157,22 @@ main, #session { display: flex; flex: 1; flex-direction: column; }
 .legend:empty { display: none; }
 .legend span { padding: 2px 7px; border-radius: 3px; font-weight: 600; }
 
-#answer-form { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
-.boxes { display: flex; flex-wrap: wrap; gap: 6px 0; }
-.boxes input {
+.cells { display: flex; flex-wrap: wrap; gap: 6px 0; }
+.cell {
+  display: grid;
+  place-items: center;
   width: 42px;
   height: 44px;
   margin-left: -2px;
-  padding: 0;
   color: var(--on-cell);
   background: var(--cell);
-  border-color: var(--on-cell);
-  border-radius: 0;
+  border: 2px solid var(--on-cell);
   font: 800 1.3rem/1 var(--sans);
-  text-align: center;
-  text-transform: uppercase;
   transition: background 0.4s;
 }
-.boxes input.word-start { margin-left: 12px; }
-.boxes input:first-child { margin-left: 0; }
-.boxes input:read-only { background: var(--cell-given); }
-.boxes input:focus-visible { position: relative; z-index: 1; outline-offset: 0; }
+.cell.word-start { margin-left: 12px; }
+.cell:first-child { margin-left: 0; }
+.cell.filled { background: var(--cell-given); }
 
 /* --- chat --- */
 
@@ -222,7 +206,7 @@ main, #session { display: flex; flex: 1; flex-direction: column; }
 }
 
 .controls { position: sticky; bottom: 0; padding: 14px var(--gutter); background: var(--soft); }
-.options { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .options:empty { display: none; }
 .message-form { display: flex; gap: 8px; }
 
@@ -230,15 +214,14 @@ main, #session { display: flex; flex: 1; flex-direction: column; }
 @keyframes pulse { from { opacity: 0.2; } }
 
 @media (max-width: 640px) {
-  .starts { grid-template-columns: minmax(0, 1fr); }
   .options { gap: 6px; }
   .options button { padding: 6px 10px; font-size: 0.92rem; }
-  .boxes input { width: 34px; height: 40px; min-height: 40px; }
+  .cell { width: 34px; height: 40px; }
 }
 
 /* Too short a window to keep the clue and the controls pinned at once. */
 @media (max-height: 540px) {
-  .clue-band { position: static; }
+  .display { position: static; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,6 +1,7 @@
 # Scope: cryptic clue tutor (chat service + MCP server)
 
-Status: design, no tutor code yet (scoped 2026-12-09, redesigned 2026-12-24).
+Status: milestone 1 built, 4 partly (scoped 2026-12-09, redesigned 2026-12-24, one straight chat
+since 2026-12-25).
 
 Goal: a chat that helps the user solve a cryptic clue, with interactive, illustrated hints.
 Built to practise AI engineering: tool use, streaming, guardrails, evals.
@@ -13,9 +14,19 @@ dictionary and past-clue lookups. The LLM calls that code as tools and reasons o
 
 ## Flow
 
+One conversation, many clues. The page is a chat with a display above it: the open clue, its
+letters, the parts shown so far, and whether the parse is known. The display is not a form;
+everything is typed in the chat, or picked from the suggested replies under the last message.
+
+A typed message is read first: one small LLM call says, in a fixed format, what the user wants (a
+practice clue, their own clue, letters, a part, a guess, their progress, or just talk). Code does
+it, and a second call writes the reply. This is a forced choice because, offered as optional
+tools, the LLM skipped them (seen live 2026-12-25): it gave a hint without reporting it, and
+solved a typed clue out loud instead of opening it.
+
 | | Practice | The user's own clue |
 |---|---|---|
-| Clue | one from the database the user hasn't seen | typed in by the user |
+| Clue | one from the database the user hasn't seen, of one technique if they ask | typed in one message, with its length and any letters |
 | Parse | already known, from the blogger's explanation | the solver runs first |
 | Result | **known** | **known** if confirmed, else **not known** (pencilled or unsure) |
 
@@ -48,13 +59,19 @@ calling tools to test ideas. The session ends with a recap of the full parse.
 - The LLM is given the full parse when it is known, so it can teach well. It must not give the
   answer away before the user solves it or asks; code checks replies for the answer and has the
   LLM reword. Eval target: LEAKED BEFORE REVEAL = 0.
+- The LLM never makes up a clue. Code picks practice clues and introduces every new one. A reply
+  that sets out a clue (ending in a length like "(6)") that isn't a real one is reworded once,
+  then replaced.
+- A clue the user typed is opened only with words, a length and letters found in their messages.
+- The answer of a clue they left unfinished stays secret for the rest of the conversation.
 - The user can reveal the answer at any time. No streaks or points.
 - Never show Fifteensquared explanations word for word.
 
 ## Data
 
 - Postgres, installed directly on the Mac with Homebrew (decided 2026-12-24; lighter than a
-  container): posts, clues, parses, clue_facts, sessions, session_events (drawn in
+  container): posts, clues, parses, clue_facts, conversations, sessions,
+  session_events (drawn in
   `tutor-flow.html`). The lexicon stays in SQLite.
 - Weekly update: scrape new posts, parse, upsert, then the LLM turns explanations into parses.
 - A clue joins the practice pool when its parse uses the clue's words and builds the blogger's
@@ -64,6 +81,8 @@ calling tools to test ideas. The session ends with a recap of the full parse.
 
 - Chats: messages and events are deleted 3 months after the session was last used. The session
   itself stays (clue, result, hints used, wrong guesses), because memory and the counts need it.
+- A conversation groups the sessions of one chat, so a reload restores all of it. What was said
+  with no clue open is deleted after 3 months too.
 - Practice: never a clue the user solved. One they revealed or left can return after 2 weeks.
   Opening a clue isn't playing it: it stays unplayed (behind those opened longer ago), and
   neither it nor the clue being played is counted.

@@ -13,25 +13,38 @@ from typing import Any
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
 from cryptic_agent import cli
 from cryptic_agent.agent.verify import Verdict
 from cryptic_agent.agent.worksheet import Worksheet
 from cryptic_agent.llm.client import ScriptedLLM
 from cryptic_agent.tutor import store as store_module
-from cryptic_agent.tutor.chat import NOTHING_LEFT, Session, Snapshot, _record
+from cryptic_agent.tutor.chat import (
+    GREETING,
+    NOTHING_LEFT,
+    PRACTICE_AGAIN,
+    PRACTICE_START,
+    Conversation,
+    Session,
+    Snapshot,
+    _chat,
+    _record,
+)
 from cryptic_agent.tutor.practice import practice_clues
 from cryptic_agent.tutor.store import (
     NOT_MIGRATED,
     NOT_SAVING,
     UNREACHABLE,
+    Chat,
     Parse,
     Record,
     Store,
     StoreError,
     connect_store,
 )
-from tests.tutor.test_tutor import PROVEN, UNPROVEN, Page, call, say
+from cryptic_agent.tutor.typed import InvalidInputError
+from tests.tutor.test_tutor import PROVEN, UNPROVEN, Page, both, call, say, want
 
 URL_VAR = "CRYPTIC_AGENT_TEST_DATABASE_URL"  # a server to make cryptic_tutor_test on
 NOWHERE = "postgresql://127.0.0.1:1/nowhere"
@@ -98,13 +111,24 @@ class SavedPage(Page):
         self.tutor.store = store
 
     def resume(self) -> dict[str, Any]:
-        response = self.http.get(f"/api/sessions/{self.state['id']}")
+        response = self.http.get(self.url)
         assert response.status_code == 200, response.text
-        self.state = response.json()["state"]
+        self.see(response.json())
         return dict(response.json())
 
     def answer(self) -> str:
-        return self.tutor.sessions[self.state["id"]].answer
+        return self.session.answer
+
+    def open_own(self, clue: str, length: str = "7", **more: Any) -> Session:
+        """The user's clue, open but not looked at yet."""
+        session = self.tutor._open(self.chat, Session(clue, length, **more))
+        self.look()
+        return session
+
+    def nothing_left(self) -> bool:
+        with pytest.raises(InvalidInputError, match=NOTHING_LEFT[:40]):
+            self.tutor.practice(self.chat)
+        return True
 
 
 @pytest.fixture
@@ -115,7 +139,7 @@ def page(lexicon_path: Path, store: Store) -> SavedPage:
 def restarted(page: SavedPage, lexicon_path: Path, store: Store) -> SavedPage:
     """The same browser after the server was restarted."""
     again = SavedPage(lexicon_path, store)
-    again.state = page.state
+    again.state = {**page.state}
     return again
 
 
@@ -131,7 +155,8 @@ def test_migrate_can_be_rerun(
     assert "001_tutor.sql" in capsys.readouterr().out
     assert cli.main(["db", "migrate"]) == 0
     assert "up to date" in capsys.readouterr().out
-    assert query(Store(empty_url), "SELECT name FROM schema_migrations") == [("001_tutor.sql",)]
+    names = [("001_tutor.sql",), ("002_conversations.sql",)]
+    assert query(Store(empty_url), "SELECT name FROM schema_migrations ORDER BY name") == names
     assert cli.main(["db", "prune"]) == 0
 
 
@@ -168,11 +193,11 @@ def test_practice_clues_are_loaded_once_with_parses_and_facts(store: Store) -> N
 
 def test_replaying_a_clue_does_not_duplicate_it(page: SavedPage, store: Store) -> None:
     for text in ("Senator arranged wrongdoing", "senator  arranged, wrongdoing!"):
-        page.tutor.own_clue(text, "7")
+        page.open_own(text)
 
     assert query(store, "SELECT count(*) FROM clues")[0][0] == len(practice_clues()) + 1
     assert query(store, "SELECT count(*) FROM sessions")[0][0] == 2
-    page.tutor.own_clue("Little glass balls from muddled rambles", "7")
+    page.open_own("Little glass balls from muddled rambles")
     assert query(store, "SELECT count(*) FROM clues")[0][0] == len(practice_clues()) + 1
 
 
@@ -181,14 +206,14 @@ def test_replaying_a_clue_does_not_duplicate_it(page: SavedPage, store: Store) -
 
 def test_everything_in_a_chat_is_saved(page: SavedPage, store: Store) -> None:
     page.practice().replies(say("Think of muddled.")).turn("indicator")
-    page.replies(call("find_anagrams", letters="rambles", enumeration="7"), say("Perhaps.")).turn(
-        "message", "is it an anagram?"
+    page.replies(call("find_anagrams", letters="rambles", enumeration="7"), say("Perhaps.")).say(
+        "is it an anagram?"
     )
-    page.turn("guess", "ball").replies(say("Not quite.")).turn("guess", "baubles")
+    page.replies(say("Count.")).guess("ball").replies(say("Not quite.")).guess("baubles")
     page.replies(say("There.")).turn("reveal")
 
     kinds = [k for (k,) in query(store, "SELECT kind FROM session_events ORDER BY seq")]
-    for kind in ("message", "tap", "guess", "tool", "reveal"):
+    for kind in ("message", "tap", "tool", "reveal"):
         assert kind in kinds
     saved = query(store, "SELECT state, hints_used, wrong_guesses, mode FROM sessions")
     assert saved == [("revealed", ["indicator"], 2, "practice")]
@@ -199,13 +224,13 @@ def test_a_chat_resumes_after_a_restart_without_the_answer(
     page: SavedPage, lexicon_path: Path, store: Store
 ) -> None:
     page.practice().replies(say("Here.")).turn("letter")
-    page.replies(call("verify_parse", **_sheet(0)), say("Maybe.")).turn("message", "hmm?")
+    page.replies(call("verify_parse", **_sheet(0)), say("Maybe.")).say("hmm?")
 
     again = restarted(page, lexicon_path, store)
     resumed = again.resume()
 
     assert "MARBLES" not in json.dumps(resumed)  # nor in a tool call's saved arguments
-    assert resumed["state"]["cells"] == ["M", "", "", "", "", "", ""]
+    assert resumed["state"]["clue"]["cells"] == ["M", "", "", "", "", "", ""]
     assert [m["from"] for m in resumed["messages"]] == [
         "tutor", "user", "notice", "tutor", "user", "tutor",
     ]  # fmt: skip
@@ -215,18 +240,17 @@ def test_a_chat_resumes_after_a_restart_without_the_answer(
 
 
 def test_an_unknown_session_cannot_be_resumed(page: SavedPage) -> None:
-    assert page.http.get(f"/api/sessions/{uuid.uuid4().hex}").status_code == 404
+    assert page.http.get(f"/api/conversations/{uuid.uuid4().hex}").status_code == 404
 
 
 def test_an_own_clue_resumes_as_unsure_as_it_was(
     page: SavedPage, lexicon_path: Path, store: Store
 ) -> None:
-    session = page.tutor.own_clue("Senator arranged wrongdoing", "7")
-    page.state = session.state()
+    page.open_own("Senator arranged wrongdoing")
 
     again = restarted(page, lexicon_path, store)
 
-    assert again.resume()["state"] == page.state
+    assert again.resume()["state"]["clue"] == page.clue and again.options == ["start"]
     assert query(store, "SELECT mode, parse_id, state FROM sessions") == [
         ("own clue", None, "opened")
     ]
@@ -237,7 +261,7 @@ def test_an_own_clue_resumes_as_unsure_as_it_was(
 
 def test_practice_order_and_the_two_week_rule(page: SavedPage, clock: Clock) -> None:
     first = page.practice().answer()
-    page.replies(say("Yes.")).turn("guess", first)  # solved
+    page.replies(say("Yes.")).guess(first)  # solved
     second = page.practice().answer()
     page.replies(say("So.")).turn("reveal")  # revealed
     others = []
@@ -247,8 +271,7 @@ def test_practice_order_and_the_two_week_rule(page: SavedPage, clock: Clock) -> 
     assert [first, second, *others] == [c.worksheet.answer for c in practice_clues()]
 
     clock.forward(days=13)
-    response = page.http.post("/api/practice", json={"seen": []})
-    assert response.status_code == 422 and response.json()["detail"] == NOTHING_LEFT
+    assert page.nothing_left()
 
     clock.forward(days=2)
     back = []
@@ -256,7 +279,7 @@ def test_practice_order_and_the_two_week_rule(page: SavedPage, clock: Clock) -> 
         back.append(page.practice().answer())
         page.replies(say("Hm.")).turn("definition")
     assert sorted(back) == sorted([second, *others])  # never the solved one
-    assert page.http.post("/api/practice", json={"seen": []}).status_code == 422
+    assert page.nothing_left()
 
 
 def test_an_unplayed_clue_comes_before_an_old_one(page: SavedPage, clock: Clock) -> None:
@@ -283,6 +306,7 @@ def played(
     sheet["wordplay"][0] |= {"mechanism": mechanism, "indicator": indicator}
     name = uuid.uuid4().hex
     store.start(
+        Chat(id=name, snapshot={}),
         Record(
             id=name,
             clue=f"made up {name}",
@@ -296,7 +320,7 @@ def played(
                 worksheet=Worksheet.model_validate(sheet), made_by="solver", status="known"
             ),
             snapshot={},
-        )
+        ),
     )
 
 
@@ -339,11 +363,9 @@ def progress(page: SavedPage) -> dict[str, dict[str, Any]]:
 
 def test_the_same_clue_twice_counts_once(page: SavedPage, store: Store) -> None:
     page.practice().replies(say("So.")).turn("reveal")
-    again = page.tutor.own_clue("Little glass balls from muddled rambles", "7")
-    again.worksheet, again.known = practice_clues()[0].worksheet, True
-    page.state = again.state() | {"id": again.id}
-    again.started = True
-    page.replies(say("Yes.")).turn("guess", "marbles")
+    clue = practice_clues()[0]
+    page.open_own(clue.clue, worksheet=clue.worksheet, known=True, started=True)
+    page.replies(say("Yes.")).guess("marbles")
 
     assert query(store, "SELECT state FROM sessions ORDER BY started_at") == [
         ("revealed",),
@@ -398,11 +420,10 @@ def test_an_unproven_parse_is_neither_answered_counted_nor_practised(
     page: SavedPage, store: Store
 ) -> None:
     sheet = Worksheet.model_validate(UNPROVEN)  # pencilled
-    session = page.tutor.own_clue("Senator arranged crime", "7")
-    session.worksheet, session.started = sheet, True
-    page.state = session.state()
-    page.replies(say("Perhaps.")).turn("message", "no idea")
-    page.tutor.own_clue("Something else", "4")  # leaves it
+    first = page.open_own("Senator arranged crime", worksheet=sheet, started=True)
+    page.replies(say("Perhaps.")).say("no idea")
+    page.open_own("Something else", "4")  # leaves it
+    assert query(store, f"SELECT state FROM sessions WHERE id = '{first.id}'") == [("left",)]
 
     own = "FROM clues WHERE text = 'Senator arranged crime'"
     assert query(store, f"SELECT answer {own}") == [(None,)]
@@ -410,13 +431,15 @@ def test_an_unproven_parse_is_neither_answered_counted_nor_practised(
     query(store, "UPDATE sessions SET state = 'solved' WHERE mode = 'practice' RETURNING 1")
 
     # Proven in the chat later: the session moves to the new parse, which is the tutor's.
-    page.replies(call("verify_parse", **PROVEN), say("Good.")).turn("message", "anagram?")
+    query(store, f"DELETE FROM sessions WHERE id <> '{first.id}' RETURNING 1")
+    page.chat.session = first
+    page.replies(call("verify_parse", **PROVEN), say("Good.")).say("anagram?")
     assert query(store, f"SELECT answer {own}") == [("TREASON",)]
     assert query(
         store,
         "SELECT p.made_by, p.status, s.state FROM sessions s JOIN parses p ON p.id = s.parse_id",
     ) == [("tutor", "known", "playing")]
-    page.tutor.own_clue("Another one", "4")
+    page.open_own("Another one", "4")
     assert list(progress(page)) == ["anagram"]
 
 
@@ -430,9 +453,9 @@ def test_practice_uses_only_built_in_and_blog_parses(store: Store) -> None:
         offered.append(pick.clue)
         query(
             store,
-            "INSERT INTO sessions (id, clue_id, mode, state, started_at, last_used_at) "
-            f"VALUES ('{uuid.uuid4().hex}', {pick.clue_id}, 'practice', 'solved', now(), now()) "
-            "RETURNING 1",
+            "INSERT INTO sessions (id, conversation_id, clue_id, mode, state, started_at, "
+            f"last_used_at) SELECT '{uuid.uuid4().hex}', min(id), {pick.clue_id}, 'practice', "
+            "'solved', now(), now() FROM conversations RETURNING 1",
         )
 
     assert sorted(offered) == sorted(c.clue for c in practice_clues())
@@ -452,18 +475,18 @@ def test_what_counts_and_what_does_not(page: SavedPage, store: Store) -> None:
 
 def test_a_repeated_wrong_guess_in_one_turn_counts_once(page: SavedPage, store: Store) -> None:
     page.practice().replies(
-        call("submit_guess", word="baubles"), call("submit_guess", word="baubles"), say("No.")
-    ).turn("message", "is it baubles?")
+        want("submit_guess", word="baubles"), want("submit_guess", word="baubles"), say("No.")
+    ).say("is it baubles?")
     assert query(store, "SELECT wrong_guesses FROM sessions") == [(1,)]
 
-    page.replies(say("No.")).turn("guess", "baubles")  # another turn, another guess
+    page.replies(say("No.")).guess("baubles")  # another turn, another guess
     assert query(store, "SELECT wrong_guesses FROM sessions") == [(2,)]
 
 
 def test_nul_characters_do_not_stop_saving(page: SavedPage, store: Store) -> None:
     page.practice().replies(
         call("find_anagrams", letters="ram\0bles", enumeration="7"), say("Per\0haps.")
-    ).turn("message", "a\0b")
+    ).say("a\0b")
     assert "\\u0000b" not in page.prompt(0)  # nor does the user's reach the model
     page.replies(say("Here.")).turn("indicator")
 
@@ -483,8 +506,9 @@ def test_prune_drops_old_events_and_keeps_sessions_and_counts(
 
     clock.forward(days=80)
     assert store.prune() == 0
-    recent = page.practice()
+    page.practice()
     old, new = query(store, "SELECT id FROM sessions ORDER BY started_at")
+    page.replies(say("Hm.")).say("still here")  # the second clue, in the same conversation
     clock.forward(days=20)
     assert store.prune() > 0
 
@@ -493,9 +517,13 @@ def test_prune_drops_old_events_and_keeps_sessions_and_counts(
     assert query(store, f"SELECT snapshot FROM sessions WHERE id = '{old[0]}'") == [(None,)]
     after = page.http.get("/api/progress").json()
     assert after["techniques"][0] == counts["techniques"][0]
-    again = restarted(recent, lexicon_path, store)
-    again.state = {"id": old[0]}
-    assert again.http.get(f"/api/sessions/{old[0]}").status_code == 404
+    again = restarted(page, lexicon_path, store)
+    assert [m["text"] for m in again.resume()["messages"]] == ["still here", "Hm."]
+    assert again.session.id == new[0] and again.chat.past == []
+
+    clock.forward(days=100)
+    assert store.prune() > 0
+    assert restarted(page, lexicon_path, store).http.get(page.url).status_code == 404
 
 
 def last_used(store: Store) -> datetime:
@@ -513,8 +541,9 @@ def test_a_clue_comes_back_after_exactly_two_weeks(
     used = last_used(store)
     query(
         store,
-        "INSERT INTO sessions (id, clue_id, mode, state, started_at, last_used_at) "
-        "SELECT md5(c.id::text), c.id, 'practice', 'solved', now(), now() FROM clues c "
+        "INSERT INTO sessions (id, conversation_id, clue_id, mode, state, started_at, "
+        "last_used_at) SELECT md5(c.id::text), (SELECT id FROM conversations), c.id, "
+        "'practice', 'solved', now(), now() FROM clues c "
         "WHERE c.id NOT IN (SELECT clue_id FROM sessions) RETURNING 1",
     )
 
@@ -528,13 +557,13 @@ def test_a_clue_comes_back_after_exactly_two_weeks(
 def test_chats_are_kept_for_exactly_three_months_and_pruned_at_start(
     page: SavedPage, store: Store, clock: Clock
 ) -> None:
-    page.practice()
+    page.turn("practice")
     used = last_used(store)  # 24 December
     due = used.replace(year=2027, month=3)
 
     clock.time = due - timedelta(seconds=1)
     assert connect_store(store.url, clock)[0]
-    assert query(store, "SELECT count(*) FROM session_events") == [(1,)]
+    assert query(store, "SELECT count(*) FROM session_events") == [(3,)]
     clock.time = due + timedelta(seconds=1)
     assert connect_store(store.url, clock)[0]
     assert query(store, "SELECT count(*) FROM session_events") == [(0,)]
@@ -548,6 +577,7 @@ def test_a_chat_saved_while_pruning_keeps_all_of_itself(
     deleted: list[int] = []
     worker = threading.Thread(target=lambda: deleted.append(store.prune()))
     with psycopg.connect(store.url) as saving:  # a turn, about to commit
+        saving.execute("UPDATE conversations SET last_used_at = %s", [clock()])
         saving.execute("UPDATE sessions SET last_used_at = %s", [clock()])
         worker.start()
         worker.join(0.5)
@@ -560,15 +590,15 @@ def test_a_chat_saved_while_pruning_keeps_all_of_itself(
 def test_a_pruned_chat_leaves_the_servers_memory_too(
     page: SavedPage, store: Store, clock: Clock
 ) -> None:
-    page.practice().replies(say("Here.")).turn("message", "old words")
-    session = page.tutor.sessions[page.state["id"]]
+    page.practice().replies(say("Here.")).say("old words")
+    chat = page.chat
     clock.forward(days=100)
     assert store.prune() > 0
 
-    with session.lock:  # a turn is running: leave it be
-        assert page.tutor.find(session.id) is session
-    response = page.http.post(f"/api/sessions/{session.id}/turn", json={"action": "indicator"})
-    assert response.status_code == 404 and session.id not in page.tutor.sessions
+    with chat.lock:  # a turn is running: leave it be
+        assert page.tutor.find(chat.id) is chat
+    response = page.http.post(f"{page.url}/turn", json={"action": "indicator"})
+    assert response.status_code == 404 and chat.id not in page.tutor.conversations
     assert query(store, "SELECT snapshot, (SELECT count(*) FROM session_events) FROM sessions") == [
         (None, 0)
     ]
@@ -587,20 +617,17 @@ def test_down_at_start_the_chat_runs_in_memory_with_a_warning(lexicon_path: Path
     assert page.practice().state["practice"] == 0
     assert page.http.get("/api/progress").json() == {"saved": False, "techniques": []}
     # not 404: the browser must keep the id for when the database is back
-    assert page.http.get(f"/api/sessions/{page.state['id']}").status_code == 503
+    assert page.http.get(page.url).status_code == 503
 
 
 def test_without_a_database_a_solved_clue_is_not_offered_again(lexicon_path: Path) -> None:
     page = Page(ScriptedLLM([say("Yes.")] * 8), lexicon_path)
-    page.practice().turn("guess", "marbles")
+    page.practice().guess("marbles")
 
-    assert page.practice(list(range(8))).state["practice"] == 1  # not 0, though all are seen
-    for session in page.tutor.sessions.values():
-        session.finished = True
-    for number, clue in enumerate(practice_clues()):
-        page.tutor.sessions[str(number)] = Session(clue.clue, clue.enumeration, finished=True)
-    response = page.http.post("/api/practice", json={"seen": []})
-    assert response.status_code == 422 and response.json()["detail"] == NOTHING_LEFT
+    offered = [page.practice().state["practice"] for _ in range(8)]
+    assert offered == [*range(1, 8), 1]  # not 0, though all have been seen
+    another = page.tutor.open()[0]
+    assert page.tutor.practice(another).practice == 1  # nor in another conversation
 
 
 def test_an_unmigrated_database_is_named(empty_url: str) -> None:
@@ -616,15 +643,11 @@ def test_down_during_a_chat_the_turn_still_works(
 ) -> None:
     def warned(action: str) -> str:
         page.replies(say("Here."))
-        response = page.http.post(
-            f"/api/sessions/{page.state['id']}/turn", json={"action": action}
-        ).json()
+        response = page.http.post(f"{page.url}/turn", json={"action": action}).json()
         assert response["messages"][-1]["text"] == "Here."
         return str(response["warning"])
 
-    page.state = page.http.post("/api/practice", json={}).json()
-    assert page.state["saved"] is True
-    page.turn("start")
+    assert page.turn("practice").state["saved"] is True
     good, store.url = store.url, NOWHERE
 
     assert warned("indicator") == NOT_SAVING
@@ -632,7 +655,7 @@ def test_down_during_a_chat_the_turn_still_works(
     assert page.http.get("/api/info").json() == {"warning": NOT_SAVING}
     assert page.http.get("/api/progress").status_code == 503
     again = restarted(page, lexicon_path, store)
-    assert again.http.get(f"/api/sessions/{page.state['id']}").status_code == 503
+    assert again.http.get(page.url).status_code == 503
     # The database is back, but it is left alone for a short while after a failure.
     store.url = good
     assert warned("fodder") == NOT_SAVING
@@ -643,7 +666,7 @@ def test_down_during_a_chat_the_turn_still_works(
         (["indicator", "fodder", "technique"],)
     ]
     store.url = NOWHERE
-    assert page.http.post("/api/practice", json={"seen": [0]}).status_code == 200
+    assert page.practice().state["practice"] == 1  # a built-in one
 
 
 def test_a_locked_database_does_not_hang_the_turn(page: SavedPage, store: Store) -> None:
@@ -707,7 +730,6 @@ def test_every_saved_field_survives_a_restart(
         "offered": {"TEASONS"},
         "tried": {"ATONERS"},
         "solver_answer": "TREASON",
-        "history": [{"role": "user", "content": "hi"}],
         "made_by": "tutor",
         "touched": True,
         "revealed": True,
@@ -719,9 +741,11 @@ def test_every_saved_field_survives_a_restart(
     session = Session(**changed)
     assert not [n for n in changed if n not in ("clue", "enumeration")
                 and getattr(plain, n) == changed[n]]  # fmt: skip
-    store.save(_record(session))
+    chat = Conversation(session=session)
+    store.save(_chat(chat), _record(session))
 
-    again = restarted(page, lexicon_path, store).tutor.find(session.id)
+    found = restarted(page, lexicon_path, store).tutor.find(chat.id)
+    again = found and found.session
 
     assert again and {n: getattr(again, n) for n in changed} == changed
 
@@ -729,13 +753,16 @@ def test_every_saved_field_survives_a_restart(
 def test_a_snapshot_from_another_version_starts_afresh(
     page: SavedPage, lexicon_path: Path, store: Store, caplog: pytest.LogCaptureFixture
 ) -> None:
-    page.practice()
-    query(store, "UPDATE sessions SET snapshot = snapshot - 'hints' RETURNING 1")
+    page.turn("practice").practice()
+    second = f"UPDATE sessions SET snapshot = snapshot - 'hints' WHERE id = '{page.session.id}'"
+    query(store, second + " RETURNING 1")
 
     again = restarted(page, lexicon_path, store)
 
-    assert again.http.get(f"/api/sessions/{page.state['id']}").status_code == 404
-    assert "can't restore" in caplog.text
+    assert again.resume()["state"]["clue"] is None  # not the clue before it
+    assert "can't restore session" in caplog.text and len(again.chat.past) == 1
+    query(store, "UPDATE conversations SET snapshot = '{}' RETURNING 1")
+    assert restarted(page, lexicon_path, store).http.get(page.url).status_code == 404
 
 
 def test_resuming_waits_for_a_running_turn_and_loads_once(
@@ -743,13 +770,13 @@ def test_resuming_waits_for_a_running_turn_and_loads_once(
 ) -> None:
     page.practice()
     again = restarted(page, lexicon_path, store)
-    session = again.tutor.find(page.state["id"])
-    assert session
-    assert again.tutor._add(Session("other", "1", id=session.id)) is session
+    chat = again.tutor.find(page.state["id"])
+    assert chat
+    assert again.tutor._add(Conversation(id=chat.id)) is chat
 
     done: list[int] = []
-    url = f"/api/sessions/{session.id}"
-    with session.lock:
+    url = page.url
+    with chat.lock:
         worker = threading.Thread(target=lambda: done.append(again.http.get(url).status_code))
         worker.start()
         worker.join(0.5)
@@ -761,20 +788,19 @@ def test_resuming_waits_for_a_running_turn_and_loads_once(
 def test_a_better_answer_after_the_best_guess_is_not_a_reveal(
     page: SavedPage, store: Store
 ) -> None:
-    session = page.tutor.own_clue("Senator arranged crime", "7")
-    session.worksheet = Worksheet.model_validate(PROVEN | {"answer": "ATONERS"})
-    session.started = True
-    page.state = session.state()
+    wrong = Worksheet.model_validate(PROVEN | {"answer": "ATONERS"})
+    page.open_own("Senator arranged crime", worksheet=wrong, started=True)
     page.replies(say("My guess.")).turn("best_guess")
-    page.replies(call("verify_parse", **PROVEN), say("Better.")).turn("message", "hmm?")
+    page.replies(call("verify_parse", **PROVEN), say("Better.")).say("hmm?")
 
     assert query(store, "SELECT state FROM sessions") == [("playing",)]
-    page.replies(say("Yes.")).turn("guess", "treason")  # they never saw this one
+    page.replies(say("Yes.")).guess("treason")  # they never saw this one
     assert query(store, "SELECT state FROM sessions") == [("solved",)]
 
 
 def test_a_blog_clue_never_looks_like_a_built_in_position(page: SavedPage, store: Store) -> None:
     store.start(
+        Chat(id="another", snapshot={}),
         Record(
             id=uuid.uuid4().hex,
             clue="a clue from a blog",
@@ -786,7 +812,7 @@ def test_a_blog_clue_never_looks_like_a_built_in_position(page: SavedPage, store
             wrong_guesses=0,
             parse=Parse(worksheet=practice_clues()[0].worksheet, made_by="blogger", status="known"),
             snapshot={},
-        )
+        ),
     )
     offered = [page.practice().state["practice"] for _ in range(9)]
 
@@ -801,15 +827,15 @@ def test_a_migration_is_all_or_nothing_and_may_be_slow(
     empty_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     good = store_module._migrations()
-    broken = {"002_broken.sql": b"CREATE TABLE half (id int); SELECT 1 / 0;"}
+    broken = {"999_broken.sql": b"CREATE TABLE half (id int); SELECT 1 / 0;"}
     monkeypatch.setattr(store_module, "_migrations", lambda: good | broken)
     with pytest.raises(StoreError):
         Store(empty_url).migrate()
     assert query(Store(empty_url), "SELECT to_regclass('half')::text") == [(None,)]
 
-    slow = {"002_slow.sql": b"SELECT pg_sleep(2.5)"}  # longer than a chat may wait
+    slow = {"999_slow.sql": b"SELECT pg_sleep(2.5)"}  # longer than a chat may wait
     monkeypatch.setattr(store_module, "_migrations", lambda: good | slow)
-    assert Store(empty_url).migrate() == ["002_slow.sql"]
+    assert Store(empty_url).migrate() == ["999_slow.sql"]
 
 
 def test_two_migrations_take_turns(empty_url: str) -> None:
@@ -821,4 +847,168 @@ def test_two_migrations_take_turns(empty_url: str) -> None:
         worker.join(0.5)
         assert not applied
     worker.join()
-    assert applied == [["001_tutor.sql"]]
+    assert applied == [["001_tutor.sql", "002_conversations.sql"]]
+
+
+# --- one conversation, many clues ---
+
+
+def test_a_reload_restores_the_whole_chat_across_clues(
+    page: SavedPage, lexicon_path: Path, store: Store
+) -> None:
+    page.turn("practice").replies(want("show_part", part="indicator"), say("It's 'muddled'."))
+    page.say("which word is the signal?").replies(want("practice_clue"))
+    page.say("another one!").replies(say("Look at the end.")).turn("definition")
+
+    again = restarted(page, lexicon_path, store)
+    resumed = again.resume()
+
+    assert [m["text"] for m in resumed["messages"]] == [
+        GREETING, "Give me a practice clue", PRACTICE_START, "which word is the signal?",
+        "It's 'muddled'.", "another one!", PRACTICE_AGAIN, "Definition", "Look at the end.",
+    ]  # fmt: skip
+    assert resumed["state"] == page.http.get(page.url).json()["state"]
+    assert again.state["words"][0] == "Stale" and again.state["highlights"] == {
+        "definition": [3, 4]
+    }
+    assert "MARBLES" not in json.dumps(resumed) and "LEMON" not in json.dumps(resumed)
+    assert query(store, "SELECT state, hints_used FROM sessions ORDER BY started_at") == [
+        ("left", ["indicator"]),
+        ("playing", ["definition"]),
+    ]
+    # The clue they left is still kept secret.
+    again.replies(say("It was MARBLES."), say("You left that one.")).say("what was the first?")
+    assert again.last["text"] == "You left that one."
+
+
+def test_moving_on_does_not_restart_the_two_weeks(
+    page: SavedPage, store: Store, clock: Clock
+) -> None:
+    page.practice().replies(say("So.")).turn("reveal")
+    clock.forward(days=13)
+    page.replies(want("practice_clue")).say("another one")  # now it is left alone
+    clock.forward(days=2)
+    query(store, "DELETE FROM parses WHERE clue_id > 2 RETURNING 1")
+
+    assert page.practice().answer() == "MARBLES"
+
+
+def test_only_a_chat_that_was_used_is_saved(page: SavedPage, store: Store) -> None:
+    assert query(store, "SELECT count(*) FROM conversations") == [(0,)]
+    page.replies(say("Letters mixed up.")).say("what's an anagram?")
+
+    assert query(store, "SELECT count(*), count(session_id) FROM session_events") == [(3, 0)]
+    assert len(page.resume()["messages"]) == 3 and page.clue is None
+
+
+def test_what_was_said_without_a_clue_goes_after_three_months_too(
+    page: SavedPage, store: Store, clock: Clock
+) -> None:
+    page.replies(say("Letters mixed up.")).say("what's an anagram?")
+    clock.forward(days=60)
+    page.replies(say("Backwards.")).say("what's a reversal?")
+    clock.forward(days=40)
+
+    assert store.prune() == 3
+    assert [m["text"] for m in page.resume()["messages"]] == ["what's a reversal?", "Backwards."]
+
+
+def test_asking_for_another_clue_is_not_playing_this_one(page: SavedPage, store: Store) -> None:
+    page.turn("practice").replies(want("practice_clue")).say("not this one")
+    page.replies(want("progress"), say("Too early.")).say("how am I doing?")
+    assert query(store, "SELECT state FROM sessions") == [("opened",), ("opened",)]
+
+
+def test_a_clue_solved_and_left_in_one_message_is_saved_as_solved(
+    page: SavedPage, store: Store
+) -> None:
+    page.practice().replies(both(want("submit_guess", word="marbles"), want("practice_clue")))
+    page.say("it's marbles, another!")
+
+    assert page.answer() == "LEMON" and page.messages[0]["text"] == "Yes, MARBLES is right."
+    assert query(store, "SELECT state FROM sessions ORDER BY started_at") == [
+        ("solved",),
+        ("opened",),
+    ]
+
+
+def test_a_kind_of_clue_is_picked_from_the_database(page: SavedPage, store: Store) -> None:
+    ask = want("practice_clue", technique="reversal")
+    page.replies(ask).say("a reversal please")
+    assert page.answer() == "PEEK"
+    page.replies(ask, say("That's the only one.")).say("another reversal")  # only opened, but open
+    assert page.answer() == "PEEK" and "no practice clue of this kind" in page.prompt()
+
+
+def test_the_tutor_reads_the_same_counts(page: SavedPage, store: Store) -> None:
+    played(store, "anagram", hints=("indicator",))
+    page.replies(want("progress"), say("Early days.")).say("how am I doing?")
+    line = "played 1, solved without help 0, needed the indicator 1, revealed 0"
+    assert line in page.prompt()
+
+    store.url = NOWHERE
+    page.replies(want("progress"), say("I can't tell.")).say("and now?")
+    assert "can't be reached" in page.prompt()
+
+
+def test_a_clue_in_the_database_is_not_an_invented_one(page: SavedPage, store: Store) -> None:
+    page.open_own("Quiet fruit upset the waiter", "5")
+    chat, _ = page.tutor.open()
+    for text, problem in (
+        ("Remember Quiet fruit upset the waiter (5)", False),
+        ("Remember Quiet fruit upset the cook (5)", True),
+    ):
+        assert bool(page.tutor._problem(chat, text)) == problem
+
+
+OLD_SNAPSHOT = {  # as 001's tutor saved it
+    "clue": "Little glass balls from muddled rambles", "enumeration": "7", "pattern": None,
+    "practice": 0, "worksheet": _sheet(0), "verdict": None, "known": True, "started": True,
+    "thoughts_given": False, "finished": False, "recapped": False, "given": [0],
+    "shown": ["indicator"], "said": ["hello"], "replies": ["Hi."], "offered": [], "tried": [],
+    "solver_answer": "", "history": [{"role": "user", "content": "hello"}],
+    "made_by": "builtin", "touched": True, "revealed": False, "hints": ["indicator", "letter"],
+    "wrong_guesses": 1,
+}  # fmt: skip
+
+
+def test_upgrading_a_database_with_saved_sessions(
+    empty_url: str, lexicon_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    everything = store_module._migrations()
+    first = {"001_tutor.sql": everything["001_tutor.sql"]}
+    with monkeypatch.context() as patch:
+        patch.setattr(store_module, "_migrations", lambda: first)
+        Store(empty_url).migrate()
+    with psycopg.connect(empty_url) as conn:
+        conn.execute("INSERT INTO clues (text, text_key, enumeration) VALUES ('c', 'c', '7')")
+        for name, snapshot, age in (("old", Jsonb(OLD_SNAPSHOT), 1), ("pruned", None, 200)):
+            conn.execute(
+                "INSERT INTO sessions (id, clue_id, mode, state, hints_used, wrong_guesses, "
+                "started_at, last_used_at, snapshot) SELECT %s, id, 'practice', 'playing', "
+                "'{indicator,letter}', 1, %s, %s, %s FROM clues",
+                [name, *[clock() - timedelta(days=age)] * 2, snapshot],
+            )
+        said = [{"from": "user", "text": "hello"}, {"from": "tutor", "text": "Hi."}]
+        for seq, payload in enumerate(said, 1):
+            conn.execute(
+                "INSERT INTO session_events (session_id, seq, kind, payload) "
+                "VALUES ('old', %s, 'message', %s)",
+                [seq, Jsonb(payload)],
+            )
+    assert connect_store(empty_url, clock) == (None, NOT_MIGRATED)
+
+    assert Store(empty_url).migrate() == ["002_conversations.sql"]
+    store, warning = connect_store(empty_url, clock)
+    assert store and not warning
+    page = SavedPage(lexicon_path, store)
+    page.state["id"] = "old"  # what the browser remembers from before
+
+    assert [m["text"] for m in page.resume()["messages"]] == ["hello", "Hi."]
+    assert page.state["cells"][0] == "M" and page.state["highlights"] == {"indicator": [4]}
+    assert page.http.get("/api/conversations/pruned").status_code == 404
+    page.replies(want("practice_clue")).say("another one")
+    assert len(page.resume()["messages"]) == 4 and page.answer() == "LEMON"
+    assert query(
+        store, "SELECT id, state, hints_used, wrong_guesses FROM sessions WHERE id = 'old'"
+    ) == [("old", "left", ["indicator", "letter"], 1)]

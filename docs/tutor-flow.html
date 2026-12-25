@@ -67,7 +67,7 @@ td:first-child{font-weight:600;width:42%;padding-right:4px}.fk td{color:var(--ho
 </div></section>
 
 <section class="band soft">
-<h2>Six tables, all hanging off the clue</h2>
+<h2>Seven tables, most hanging off the clue</h2>
 <p class="lead">This is the database. The chat saves every session in it; blog posts aren’t fetched into it yet.</p>
 <div class="er">
 <figure><svg id="er" viewBox="0 0 400 400" role="img" aria-label="One post has many clues. A clue has parses and sessions. A parse has clue facts. A session uses one parse and has many events.">
@@ -79,8 +79,8 @@ td:first-child{font-weight:600;width:42%;padding-right:4px}.fk td{color:var(--ho
 <line x1="314" y1="268" x2="314" y2="336" marker-end="url(#a2)"/><text class="s" x="262" y="307">made of</text>
 <line x1="156" y1="243" x2="242" y2="243" marker-end="url(#a2)"/><text class="s" x="199" y="234">used by</text>
 <g id="ern"></g></svg></figure>
-<div><h3>Read it from the top</h3><p>A blog <b>post</b> explains a whole crossword, so it holds many <b>clues</b>. Each clue gets a <b>parse</b>, which is split into small searchable <b>facts</b>.</p><p style="margin-top:12px">When you play a clue, that’s a <b>session</b>. Every message, tap and guess in it is an <b>event</b>.</p><p style="margin-top:12px">Practice picks clues you haven’t played; only opening one doesn’t count. One you revealed or left can come back after two weeks; one you solved never does.</p></div></div>
-<p class="lead">Below, one made-up clue is followed through all six tables: <b>Senator arranged crime (7)</b>. Rows in red point to another table.</p>
+<div><h3>Read it from the top</h3><p>A blog <b>post</b> explains a whole crossword, so it holds many <b>clues</b>. Each clue gets a <b>parse</b>, which is split into small searchable <b>facts</b>.</p><p style="margin-top:12px">When you play a clue, that’s a <b>session</b>. Every message and tap in it is an <b>event</b>. A <b>conversation</b> (not drawn) holds the sessions of one chat, so a reload brings all of it back.</p><p style="margin-top:12px">Practice picks clues you haven’t played; only opening one doesn’t count. One you revealed or left can come back after two weeks; one you solved never does.</p></div></div>
+<p class="lead">Below, one made-up clue is followed through the tables: <b>Senator arranged crime (7)</b>. Rows in red point to another table.</p>
 <div class="cards" id="cards"></div></section>
 
 <section class="band">
@@ -114,14 +114,14 @@ const S={
 ['srv','db','The session is updated','The tap and reply are recorded for your recap.','event: option_tap, indicator']],
 'Share an idea':[
 ['you','srv','You type a theory','You can type anything at any time.','“Is it an anagram of senator?”'],
-['srv','llm','The LLM reads it','It works out what you’re claiming and how to test it.','User thinks: anagram, fodder is senator'],
+['srv','llm','The LLM reads it','First it says what you want: a hint, a guess, another clue, or just to talk, as here. Then it works out how to test your idea.','User thinks: anagram, fodder is senator'],
 ['llm','tool','It calls a tool','LLMs are bad at shuffling letters, so code does it.','find_anagrams("senator", 7)'],
 ['tool','llm','The result comes back','The LLM now reasons with real evidence. You never see this raw result.','A real word fits, and it matches the known answer.'],
 ['llm','chk','The LLM replies','Code checks that the reply doesn’t name the answer.','“Yes, that works. Now, which word is left over for the definition?”'],
 ['chk','you','You get the reply','You’re closer, and the answer is still yours to find.','“Yes, that works…”']],
 'My own clue':[
-['you','srv','You type in a new clue','Nobody has explained this one to us.','Clue, number of letters, any letters you have'],
-['srv','llm','The solver runs first','The LLM works out a possible parse.','What could the definition and wordplay be?'],
+['you','srv','You type a clue in the chat','All in one message: the clue, its length, any letters you have.','“Senator arranged crime, 7 letters, starts with T”'],
+['srv','llm','It is read, then solved','The LLM picks out the clue, length and letters, and code checks that you typed them. Then the solver works out a possible parse.','What could the definition and wordplay be?'],
 ['llm','tool','Code tests the parse','Do the letters work? Has the definition been used this way before?','verify(parse)'],
 ['tool','llm','It isn’t certain','The parse fits but isn’t proven, so the option buttons stay hidden. Had it been confirmed, they would appear here.','Result: pencilled'],
 ['llm','chk','The tutor is honest','It offers its thinking and doesn’t pretend to know.','“I’m not certain about this one. Do you want my thoughts on what each part could be?”'],
@@ -151,8 +151,8 @@ const T=[
 ['clues','One clue, from a blog or typed by you.',[['id','5001'],['post_id','812, or empty if it’s yours',1],['text','Senator arranged crime'],['enumeration','7'],['answer','TREASON, or empty'],['explanation','the blogger’s words, never shown']]],
 ['parses','One full explanation of a clue. A clue can have several tries.',[['id','9001'],['clue_id','5001',1],['worksheet','the whole parse, as JSON'],['made_by','blogger, solver or you + tutor'],['status','known, pencilled or unsure']]],
 ['clue_facts','The parse cut into small pieces, so memory can search them.',[['id','20002'],['parse_id','9001',1],['role','indicator'],['phrase','arranged'],['value','anagram'],['checked_by','blogger, code or LLM']]],
-['sessions','One go at one clue.',[['id','301'],['clue_id','5001',1],['parse_id','9001',1],['mode','practice or own clue'],['state','opened, playing, solved, revealed or left'],['hints_used','indicator, a letter'],['wrong_guesses','1'],['started_at','24 Dec, 13:05']]],
-['session_events','Everything that happened, in order. Deleted after 3 months; the session above stays.',[['id','7003'],['session_id','301',1],['seq','3'],['kind','message, tap, guess, tool or reveal'],['payload','{"option": "indicator"}'],['tokens','what the reply cost']]]];
+['sessions','One go at one clue.',[['id','301'],['conversation_id','77',1],['clue_id','5001',1],['parse_id','9001',1],['mode','practice or own clue'],['state','opened, playing, solved, revealed or left'],['hints_used','indicator, a letter'],['wrong_guesses','1'],['started_at','24 Dec, 13:05']]],
+['session_events','Everything that happened, in order. Deleted after 3 months; the session above stays.',[['id','7003'],['conversation_id','77',1],['session_id','301, or empty with no clue open',1],['seq','3'],['kind','message, tap, tool or reveal'],['payload','{"option": "indicator"}'],['tokens','what the reply cost']]]];
 $('cards').innerHTML=T.map(([n,d,r])=>`<div class="card"><h3>${n}</h3><p>${d}</p><table><tbody>${r.map(([a,b,f])=>`<tr${f?' class="fk"':''}><td>${a}</td><td>${b}</td></tr>`).join('')}</tbody></table></div>`).join('');
 $('hard').innerHTML=[['Containers',4,6],['Charades',2,6],['Hidden words',1,5],['Anagrams',1,8]].map(([n,a,b],i)=>`<div class="hb${i?'':' w'}"><b>${n}</b><div><i style="width:${a/b*100}%"></i></div><span>needed the indicator in ${a} of ${b} clues</span></div>`).join('');
 const M=[['Last week: Listen, arranged for quiet (6)',[['definition','quiet → SILENT'],['indicator','arranged → anagram',1],['fodder','listen → SILENT']]],['Today: Senator arranged crime (7)',[['definition','crime → TREASON'],['indicator','arranged → anagram',1],['fodder','senator → TREASON']]]];
