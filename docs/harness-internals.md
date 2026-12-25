@@ -2,7 +2,7 @@
 
 This guide follows the code function by function. Every output shown came from running the real code on made-up clues. Where the LLM's side is scripted, it says so.
 
-It describes the solver as of commit `836398f`, and the tutor as pull request #33, the straight chat, leaves it. [Section 11](#11-what-pr-33-changed-in-the-tutor) lists what that changed.
+It describes the solver after pull request #34, which added containers, and the tutor after #33, the straight chat. [Section 11](#11-what-pr-33-changed-in-the-tutor) lists what #33 changed.
 
 **The main idea:** an LLM is good at suggesting what a clue might mean and bad at letters, counting and knowing when it's wrong. So the LLM only ever *proposes*. Code gathers evidence before it, runs tools for it, limits it, and decides whether its proposal is proven.
 
@@ -176,30 +176,38 @@ if sheet1 is not None:
         return result(...)
     earlier = "A quick first attempt answered X, but it could not be confirmed (reasons)..."
 
-sheet2 = self._agent_worksheet(..., earlier, ...)  # tier 2
-if sheet2 is None:
-    return SolveResult(..., error="the model could not produce a valid worksheet")
-return result(sheet2, self._verified(sheet2, ...))
+    first = sheet1, verdict1
+
+try:
+    sheet2 = self._agent_worksheet(..., earlier, ...)  # tier 2
+except LLMError:  # but out of quota is raised
+    sheet2 = None  # with no tier 1 answer, this is raised too
+if sheet2 is not None:
+    verdict2 = self._verified(sheet2, ...)
+    if first is pencilled and verdict2.status == "unsure":
+        return result(*first)
+    return result(sheet2, verdict2)
+return result(*first) or an empty result, with the error
 ```
 
 - **Every tier passes through the same `verify()`.** There is no easier route to "confirmed" for the expensive tier or the free one.
 - **Escalating carries information.** `earlier` holds the names and details of the checks that didn't pass. A plain retry would probably repeat the mistake.
 - **Tier 1 is skipped when code found no wordplay.** This was measured: without wordplay to build on, the call cost about 4,500 tokens per hard clue and confirmed nothing.
-- **Tier 2's result is returned whatever its verdict.** There is nothing left to escalate to.
+- **Tier 1's answer isn't thrown away.** If tier 2 fails, or its answer doesn't even fit while tier 1's did, tier 1's worksheet is returned with its own verdict. `SolveResult.error` still says what went wrong. Otherwise tier 2's result is returned whatever its verdict, as there is nothing left to escalate to.
 
 ### Tier 0: `solve_by_code()` (`agent/assemble.py`)
 
-For each strong candidate, code writes the worksheet itself, but only if there's a recognised indicator and every leftover word is a genuine link word such as "for" or "in". It adds any charades found (section 8), and runs `verify()` on each.
+For each strong candidate, code writes the worksheet itself, but only if there's a recognised indicator and every leftover word is a genuine link word such as "for" or "in". It adds any charades and containers found (section 8), and runs `verify()` on each.
 
 ```python
-if len(confirmed) == 1:
+if len(confirmed) == 1 and contained <= confirmed.keys():
     return next(iter(confirmed.values()))
 return None
 ```
 
-This is the most important line in tier 0. If **two** answers can both be proven, code doesn't pick the first or the better supported. Ambiguity goes to the LLM.
+This is the most important line in tier 0. If **two** answers can both be proven, code doesn't pick the first or the better supported. Ambiguity goes to the LLM. `contained` holds the answers found as containers. If `verify()` refused one of them because of a rival, the rival mustn't be left looking like the only answer, so code declines then too.
 
-The whole solve of "Senator arranged crime", fast pass included, took 160 ms and 0 tokens on this Mac.
+The whole solve of "Senator arranged crime", fast pass included, took about 70 ms and 0 tokens on this Mac.
 
 ## 5. The LLM client (`llm/client.py`)
 
@@ -219,18 +227,19 @@ A `Protocol` means anything with a matching `complete` method counts, without in
 1. **Waits if needed.** `TokenBudget` reads the `x-ratelimit-remaining-tokens` header from the last reply. The allowance refills steadily, 8,000 a minute or about 133 a second. So it waits only until about 2,500 tokens are available, not for the whole minute to reset.
 2. **Builds the request.** `tools` lists what may be called. `json_schema` becomes `response_format` with `strict: True`. `effort` becomes `reasoning_effort`.
 3. **Sends it.** The SDK retries rate limits and server errors up to 5 times, with a 60-second timeout for each attempt.
-4. **Handles a rate limit that outlasts the retries.** If the error says "per day" it gives up. Otherwise it waits 60 seconds and tries once more.
+4. **Handles a rate limit that outlasts the retries.** If the error says "per day" it gives up. The free tier allows 100 requests and 200,000 tokens a day, and the requests usually run out first. Otherwise it waits 60 seconds and tries once more.
 5. **Translates errors** into the project's own types.
 6. **Returns a `Completion`.** Badly formed tool arguments become `{"_raw": ...}` rather than an exception.
 
-### Why there are four error types
+### Why there are five error types
 
 | Error | Meaning | What callers do |
 |---|---|---|
 | `StructuredOutputError` | reply didn't match the schema | try again |
 | `InvalidToolCallError` | asked for a tool that doesn't exist | tell the LLM, continue |
+| `RequestTooLargeError` | this request alone is over the per-minute limit, so waiting won't help | send a shorter one |
 | `RateLimitedError` | out of allowance | stop everything |
-| `LLMError` | anything else; parent of the other three | give up on this clue or turn |
+| `LLMError` | anything else; parent of the other four | give up on this clue or turn |
 
 The type tells the caller whether to recover, retry or stop. With one general error, an evaluation would record "wrong answer" for every clue after the day's tokens ran out.
 
@@ -244,9 +253,10 @@ WORKSHEET_ATTEMPTS = (("medium", 6000), ("medium", 6000), ("low", 3000))
 
 These came from watching it live. At medium effort the LLM writes good worksheets but sometimes spends its whole allowance on hidden reasoning and returns nothing. At low effort it always returns JSON but solves carelessly. So it tries medium twice, then low. A careless answer is safe here, because `verify()` won't confirm it.
 
-Two failures are treated differently:
+Three failures are treated differently:
 
 - **The provider rejects the output:** try the next setting. After the first failure only, a message is added asking for just the JSON.
+- **The request is too large:** cut older tool results to 200 characters, then try the next setting. If there was nothing left to cut, settings with a reply as long are skipped.
 - **The JSON arrives but fails pydantic:** return `None` at once. Strict mode should make this impossible, so another try is unlikely to help.
 
 ## 7. Tier 2: the agent loop
@@ -254,16 +264,20 @@ Two failures are treated differently:
 This is the part people usually mean by "agent". `_agent_worksheet()`, shortened:
 
 ```python
-messages = [system_prompt, clue + fast_pass_summary + earlier]
+messages = [system_prompt, clue + fast_pass_summary + earlier + "You have 8 rounds..."]
 tools = [*self.toolbox.specs(), SUBMIT_TOOL]
 asked = set()
 
-for round_number in range(1, self.max_rounds + 1):        # 5
+for round_number in range(1, self.max_rounds + 1):        # 8
     try:
         reply = self.llm.complete(messages, tools=tools)
     except InvalidToolCallError as exc:
         messages.append({"role": "user", "content": "That tool call was rejected ..."})
         continue                                          # costs a round
+    except RequestTooLargeError:
+        shorten_results(messages)                         # older ones, to 200 characters
+        messages.append({"role": "user", "content": "Stop using tools now."})
+        break                                             # exit D: it grew too large
     messages.append(reply.as_message())
     if not reply.tool_calls:
         break                                             # exit A: it stopped asking
@@ -282,7 +296,7 @@ else:
     messages.append({"role": "user", "content": "Stop using tools now."})  # exit C: out of rounds
 
 messages.append(WORKSHEET_PROMPT)
-return self._request_worksheet(messages, ...)             # exits A and C end here
+return self._request_worksheet(messages, ...)             # exits A, C and D end here
 ```
 
 Python's `for ... else` runs the `else` only if the loop finished **without** `break`. So "Stop using tools now" is added only when the rounds ran out.
@@ -307,6 +321,8 @@ The clue is "Senator arranged wrongdoing (7)", chosen because no past clue links
 A quick first attempt answered TREASON, but it could not be confirmed (definition means the
 answer: no past clue links the definition to it; the wordplay also gives ATONERS, NOREAST,
 ONESTAR). Reconsider it, or find something better.
+
+You have 8 rounds of tool calls: submit by the last.
 ```
 
 The scripted LLM asks for two tools at once. Code appends:
@@ -326,7 +342,7 @@ So TREASON is a sensible answer that the system declines to call proven. That's 
 
 ### Why rounds get more expensive
 
-The 10 tool descriptions are 4,943 characters, roughly 1,200 tokens, and are sent **every round** along with all earlier messages. That's why results are cut to 1,200 characters, lists to 15 items and rounds to 5, and why the prompt asks for several tools at once.
+The 10 tool descriptions are 5,088 characters, roughly 1,250 tokens, and are sent **every round** along with all earlier messages. That's why results are cut to 1,200 characters, lists to 15 items and rounds to 8, and why the prompt asks for several tools at once.
 
 ### Why tool errors are returned, not raised
 
@@ -347,7 +363,7 @@ This is the longest file and the one to know best. It takes a worksheet and a cl
 | wordplay: ... | one check per step, below |
 | wordplay builds the answer | the pieces join up into the answer |
 | every word has a role | word counting, below |
-| charade is certain | only if there's a charade |
+| charade is certain, container is certain | only if there's a charade or a container |
 | definition means the answer | a past clue links **every** definition to this answer |
 
 ### Checking each kind of wordplay (`_check_step`)
@@ -360,13 +376,14 @@ This is the longest file and the one to know best. It takes a worksheet and a cl
 | reversal | True if it reverses words of the clue | True / None |
 | deletion | True for removed end letters, or one word taken from another | True / None |
 | charade | True if past clues or abbreviations supply the parts | True / None |
-| container, homophone, other | no code for these yet | None |
+| container | True if past clues or abbreviations supply both parts, one fits inside the other, and the indicator is a known container one | True / None |
+| homophone, other | no code for these yet | None |
 
 Before any of this, a step can fail or become `None` for producing no letters, using words not in the clue, or lacking a required indicator.
 
 Deletion is never `False`. "Bird almost" could be TERN without its N. Code can't see the synonym TERN, so it can't say the LLM is wrong, only that it can't check.
 
-**A consequence worth knowing:** a clue with a container, homophone, double definition or cryptic definition can never be confirmed today, however right it is.
+**A consequence worth knowing:** a clue with a homophone, double definition or cryptic definition can never be confirmed today, however right it is. Nor can a container mixed with other wordplay.
 
 ### Every word has a role
 
@@ -422,6 +439,20 @@ An answer is certain only if strict evidence supports it **and** even the loose 
 ```
 
 `_split()` finds the parts by recursion: take some words, try each string of letters they can stand for, and if the answer starts with it, solve the rest the same way.
+
+### Containers (`agent/container.py`)
+
+In C(O)AT, O goes inside CAT. The two standards are the same as for charades, plus an indicator that past clues used for a container. It must stand between the two parts. Code never assumes which part is outside, because past clues use words like "in" and "about" both ways, so it tries both.
+
+The search for rivals is wider than for a charade. Containers, charades and answers made from the clue's own letters all count:
+
+```
+"Cat eating nothing in garment (4)" → O (nothing) inside CAT (Cat), confirmed by tier 0
+"Cat eating nothing in jacket (4)"  → pencilled: no past clue links "jacket" to COAT
+"Scrap around in cut (5)"           → pencilled: JOT around IN gives JOINT, but the clue also explains SCARP
+```
+
+A container is checked only when it is the single step, with both parts in its fodder ("Cat nothing"). Inside a longer chain of wordplay it stays unchecked, and so does the answer.
 
 ### From checks to a status (`_status`)
 
@@ -484,6 +515,8 @@ A `Conversation` is one chat. It holds many clues, and each clue is a `Session`.
 
 **1. `_read()` finds out what you want.** It is a small LLM call with a strict schema, on low effort. It sees the clue and the last 4 messages, and returns steps such as `{"want": "practice_clue"}` or `{"want": "submit_guess", "word": "marbles"}`. The schema is built for the moment, so with no clue open there is no `submit_guess`. If the call returns something unusable, the message is treated as just talk.
 
+Code corrects one kind of misreading. Live, "Cat eating nothing in jacket, 4 letters" was twice read as `show_part`, with the clue and its length filled in. So `_is_own()` looks at every step: if it holds a clue that you typed in this message, with its length, the step becomes `own_clue`, whatever it was called. A clue that shares a word with the open one doesn't count, since "is muddled rambles an anagram? 7 letters" is just talk. A `show_part` that names no part is dropped.
+
 **2. `_Doing` carries the steps out.** This is plain code, with one method for each want:
 
 | Want | What code does |
@@ -540,7 +573,7 @@ The LLM is told the answer on purpose. A tutor that doesn't know it can't tell a
 
 Tools are allowed when there is something to test: a theory or question, a guess that isn't settled, letters for an unproven clue, and "share your thoughts". Other parts have a known explanation, so they need none.
 
-`_use_tools()` runs up to 8 rounds (`MAX_ROUNDS`), ending when the LLM replies in words. The LLM is told the limit. As in the solver, an identical call in the same turn isn't run again: the LLM gets `REPEATED_CALL_NOTE` instead. Otherwise 8 rounds could be spent on one question.
+`_use_tools()` runs up to 8 rounds (`MAX_ROUNDS`), ending when the LLM replies in words. The LLM is told the limit. As in the solver, an identical call in the same turn isn't run again: the LLM gets `REPEATED_CALL_NOTE` instead. Otherwise 8 rounds could be spent on one question. If the request grows too large, older results are shortened and the LLM must reply without tools.
 
 One tool exists only here. **`verify_parse`** runs `verify()` on an explanation the LLM and you reached together. If it's confirmed, the session changes from unknown to known and the buttons appear. This tool *changes the session*, unlike the lookups, so it may be called again with the same explanation if the session has changed since.
 
@@ -587,15 +620,17 @@ If a check fails, the LLM is told and gets **one** rewrite. That's checked too. 
 | Out of rounds | tools off, asked for a worksheet | tools off, asked to reply |
 | Empty reply | next attempt setting | one more try, then an error message |
 | Answer, or a made-up clue, in the reply | not relevant | one rewrite, then a fixed sentence |
+| Request too large | older results cut, tools off, asked for a worksheet | older results cut, tools off, asked to reply |
+| LLM fails in tier 2 | tier 1's answer is kept, if there was one | not relevant |
 | Per-minute limit | waits | waits, and the page says it may take a minute |
-| Daily limit | raised, evaluation stops | message; the chat is kept |
+| Daily limit (100 requests or 200,000 tokens) | raised, evaluation stops | message; the chat is kept |
 | Database down | not used | chat continues with a warning |
 
-**Most calls possible:** a solve takes at most 3 + 5 + 3 = 11. A typed message takes at most 1 + 8 + 2 + 2 = 13: reading, tool rounds, tries at a reply, tries at a rewrite. A tap skips the reading. Typing your own clue takes at most 1 + 11 = 12, because its introduction is fixed. None of these counts the SDK's own retries.
+**Most calls possible:** a solve takes at most 3 + 8 + 3 = 14. A typed message takes at most 1 + 8 + 2 + 2 = 13: reading, tool rounds, tries at a reply, tries at a rewrite. A tap skips the reading. Typing your own clue takes at most 1 + 14 = 15, because its introduction is fixed. None of these counts the SDK's own retries. With 100 requests a day, that is about 7 hard clues.
 
 ## 11. What PR #33 changed in the tutor
 
-Sections 9 and 10 describe the tutor after this change. The solver didn't change.
+Sections 9 and 10 describe the tutor after this change. #33 didn't change how the solver works.
 
 | Before | After |
 |---|---|
@@ -608,11 +643,10 @@ Sections 9 and 10 describe the tutor after this change. The solver didn't change
 
 ## 12. Weak points
 
-1. **Tier 1's answer can be lost.** If tier 1 gives a pencilled answer and tier 2 then fails, `SolveResult` has no worksheet. Tier 2 can also replace a pencilled answer with an unsure one. Keeping the better of the two would fix both.
-2. **The tutor can misread you.** The reading must be one of the allowed wants, but it can be the wrong one, and a wrong one can give a hint you didn't ask for. Only the reveal is checked with a question.
-3. **No total budget.** Rounds are limited, but nothing caps the tokens or time for one clue.
-4. **Containers can't be confirmed.** They're a common type, and the check is simple when both parts are clue words: does one sit inside the other? Synonyms would need the same strict evidence as charades.
-5. **Tier 2's submission isn't in strict mode.** Tool arguments are checked only after they arrive, so a malformed worksheet costs a round.
+1. **The tutor can misread you.** The reading must be one of the allowed wants, but it can be the wrong one, and a wrong one can give a hint you didn't ask for. Only the reveal is checked with a question.
+2. **No total budget.** Rounds are limited, but nothing caps the tokens, requests or time for one clue. One hard clue can use 14 of the day's 100 requests.
+3. **Some containers can't be confirmed.** A container inside a longer chain, or with a split indicator ("put A in B"), stays pencilled. A rival with a split indicator isn't looked for either: that check blocked 2 or 3 right answers of 82 and no wrong one.
+4. **Tier 2's submission isn't in strict mode.** Tool arguments are checked only after they arrive, so a malformed worksheet costs a round.
 
 ## 13. See it for yourself
 

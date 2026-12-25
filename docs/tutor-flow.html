@@ -102,7 +102,7 @@ td:first-child{font-weight:600;width:42%;padding-right:4px}.fk td{color:var(--ho
 <h2>Everything that can make it stop</h2>
 <p class="lead">Without limits, an LLM with tools can go round forever and use up the day’s allowance.</p>
 <table class="stops"><tbody id="stops"></tbody></table>
-<p class="note">At worst, solving a clue takes 11 LLM calls (3 + 5 + 3) and one chat turn takes 13 (1 + 8 + 2 + 2). Typing your own clue takes 12: 1 to read it, then the 11. That’s not counting retries after a connection problem.</p>
+<p class="note">At worst, solving a clue takes 14 LLM calls (3 + 8 + 3) and one chat turn takes 13 (1 + 8 + 2 + 2). Typing your own clue takes 15: 1 to read it, then the 14. That’s not counting retries after a connection problem.</p>
 </section>
 
 <section class="band soft">
@@ -200,8 +200,8 @@ const F={1:[
 ['a','','Fast pass','Looks for likely definitions at both ends, and for anagrams, hidden words and other letter patterns.'],
 ['b','','Tier 0: code alone','Does exactly one answer explain the whole clue, and does it pass every check?','Proven','No LLM used','No, or more than one'],
 ['c','llm','Tier 1: one LLM call','Gets the fast pass’s findings and fills in a full explanation. Code checks it. Skipped if the fast pass found no wordplay.','Proven','1 call, usually','Not proven: the reasons are passed on'],
-['d','llm loop','Tier 2: LLM with tools','Up to 5 rounds. It ends the loop by submitting its explanation.<span class="turns"><span>LLM asks for a tool</span><span>→ code runs it</span><span>→ LLM reads the result</span><span>↻ again</span></span>',0,0,'Submitted, stopped asking, or out of rounds'],
-['e','llm','Ask for the explanation','Only if it never submitted one. Up to 3 tries.','No answer','Nothing usable came back','Got one'],
+['d','llm loop','Tier 2: LLM with tools','Up to 8 rounds. It ends the loop by submitting its explanation.<span class="turns"><span>LLM asks for a tool</span><span>→ code runs it</span><span>→ LLM reads the result</span><span>↻ again</span></span>',0,0,'Submitted, stopped asking, or out of rounds'],
+['e','llm','Ask for the explanation','Only if it never submitted one. Up to 3 tries.','Tier 1’s answer, or none','Nothing usable came back','Got one'],
 ['f','','Final check','Code tests every step and every word.','Proven, pencilled or unsure','It stops here whatever the result']],
 2:[
 ['a','','Is this simple?','A tap, or exactly the right answer, needs no LLM to understand.',0,0,'Anything else you type'],
@@ -216,8 +216,8 @@ const P={1:{
 'Code cracks it':['a b bx','Code explains the clue by itself, so it costs nothing.'],
 'One call is enough':['a b c cx','The LLM explains the clue using what code found, and code proves it.'],
 'It needs tools':['a b c d f fx','The first explanation wasn’t proven. The LLM tests ideas with tools, then submits a new one.'],
-'Out of rounds':['a b c d e f fx','After 5 rounds it is told to stop using tools and write up its best explanation.'],
-'Nothing usable':['a b c d e ex','The LLM never writes an explanation code can read, so the tutor says it isn’t certain.']},
+'Out of rounds':['a b c d e f fx','After 8 rounds it is told to stop using tools and write up its best explanation.'],
+'Nothing usable':['a b c d e ex','The LLM never writes an explanation code can read. Tier 1’s answer is kept if there was one, and the tutor says it isn’t certain.']},
 2:{
 'You tap Indicator':['a g c d dx','Code lights up the words. The LLM has the full explanation already, so it needs no tools. Usually 1 call.'],
 'You ask for another clue':['a r g gx','1 call to understand you. Code picks the clue and introduces it.'],
@@ -241,8 +241,8 @@ $('tools').innerHTML=[
 ].map(([n,d,r])=>`<div class="card"><h3>${n}</h3><p>${d}</p><table><tbody>${r.map(([a,b])=>`<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</tbody></table></div>`).join('');
 $('stops').innerHTML=[
 ['Answer proven','straight away','The solver stops. No later step runs.'],
-['Solver’s tool rounds','5','Told to stop, then asked for its explanation.'],
-['Solver’s write-up','3 tries','No answer. A write-up in the wrong shape ends the tries early.'],
+['Solver’s tool rounds','8','Told to stop, then asked for its explanation.'],
+['Solver’s write-up','3 tries','Tier 1’s answer is kept, if there was one. A write-up in the wrong shape ends the tries early.'],
 ['Reading your message','1 try','If that fails, it is treated as just talk.'],
 ['Tutor’s tool rounds','8','Asked to reply in words, without tools.'],
 ['Empty tutor reply','2 tries','You’re asked to try again.'],
@@ -251,8 +251,9 @@ $('stops').innerHTML=[
 ['Long tool result','1,200 characters','Cut off there.'],
 ['Long LLM output','2,500 to 6,000 tokens','Cut off there, hidden thinking included. The tutor’s limit is 2,500.'],
 ['No response','60 seconds','Retried up to 5 times, then an error.'],
+['Request too large','over 8,000 tokens','Older tool results are cut, and no more tools.'],
 ['Allowance per minute','8,000 tokens','It waits, then carries on.'],
-['Allowance per day','200,000 tokens','Stops at once and says so. Your chat is kept.']
+['Allowance per day','100 calls or 200,000 tokens','Stops at once and says so. Your chat is kept.']
 ].map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('');
 }
 </script></body></html>

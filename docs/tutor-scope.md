@@ -121,7 +121,7 @@ measured: tiers 1 and 2 under these rules.
 
 - Model for the tutor and for reading explanations. Leaning Groq `openai/gpt-oss-120b`; the 4B
   local model froze the 8 GB Mac on 2026-12-21. PR #29 (local model, Postgres container) is open.
-- How many clues a week to turn into parses, within Groq's 200,000 tokens a day. This would
+- How many clues a week to turn into parses, within Groq's 100 requests and 200,000 tokens a day. This would
   replace the earlier decision to work out facts for every clue.
 - Frontend: starts as one plain HTML/JS page in the style of `tutor-flow.html`; the colour
   scheme is still to be chosen. Revisit React if it outgrows one page.
