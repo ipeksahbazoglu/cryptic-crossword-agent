@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from cryptic_agent.agent.solver import SYSTEM_PROMPT, Solver, Step
+from cryptic_agent.agent.solver import MAX_ROUNDS, SYSTEM_PROMPT, Solver, Step
 from cryptic_agent.agent.tools import Toolbox
 from cryptic_agent.agent.worksheet import WORKSHEET_SCHEMA, Worksheet
 from cryptic_agent.lexicon.store import Lexicon
@@ -147,6 +147,21 @@ def test_rounds_are_capped(toolbox: Toolbox) -> None:
     assert len(llm.requests) == 3  # 2 rounds + the worksheet
     assert llm.requests[-1]["messages"][-2] == {"role": "user", "content": "Stop using tools now."}
     assert result.answer == "TREASON"
+
+
+@pytest.mark.parametrize("limit", [None, 2])
+def test_the_model_is_told_the_round_limit_it_gets(toolbox: Toolbox, limit: int | None) -> None:
+    rounds = limit or MAX_ROUNDS
+    looping = [
+        tool_reply(ToolCall(f"c{i}", "reverse_letters", {"text": "x"})) for i in range(rounds)
+    ]
+    llm = ScriptedLLM([*looping, text_reply(json.dumps(WORKSHEET))])
+    more: dict[str, Any] = {} if limit is None else {"max_rounds": limit}
+
+    Solver(llm, toolbox, strategy="agent", **more).solve("Senator arranged crime", "7")
+
+    assert f"You have {rounds} rounds" in llm.requests[0]["messages"][1]["content"]
+    assert len(llm.requests) == rounds + 1  # and the worksheet
 
 
 def test_an_invalid_worksheet_is_an_error_not_a_crash(toolbox: Toolbox) -> None:

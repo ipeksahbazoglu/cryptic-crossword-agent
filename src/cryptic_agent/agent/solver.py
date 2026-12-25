@@ -44,6 +44,9 @@ from cryptic_agent.llm.client import (
 logger = logging.getLogger(__name__)
 
 Strategy = Literal["tiered", "agent"]
+# Tier 2's rounds of tool calls. Each resends the whole conversation and every tool
+# description, so a round costs more tokens than the last.
+MAX_ROUNDS = 8
 MAX_RESULT_CHARS = 1200  # cap what one tool result adds to the conversation
 
 # Worksheet attempts, measured live: at medium effort the model writes good
@@ -183,7 +186,7 @@ class _Tally:
 class Solver:
     llm: LLMClient
     toolbox: Toolbox
-    max_rounds: int = 5
+    max_rounds: int = MAX_ROUNDS
     on_step: Callable[[Step], None] | None = None  # e.g. print steps live
     fast_pass: bool = True  # give the model mechanically found candidates up front
     strategy: Strategy = "tiered"
@@ -368,6 +371,7 @@ class Solver:
         user_prompt = clue_prompt(clue, enumeration, pattern)
         if found is not None and self.fast_pass:
             user_prompt += "\n\n" + found.summary()
+        earlier += f"\n\nYou have {self.max_rounds} rounds of tool calls: submit by the last."
         messages: list[Message] = [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user_prompt + earlier},
