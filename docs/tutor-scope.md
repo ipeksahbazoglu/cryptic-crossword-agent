@@ -24,6 +24,10 @@ it, and a second call writes the reply. This is a forced choice because, offered
 tools, the LLM skipped them (seen live 2026-12-25): it gave a hint without reporting it, and
 solved a typed clue out loud instead of opening it.
 
+A message can want several things. Letters that follow a new clue go in before it is solved. A
+new clue takes up the whole reply, so a hint asked for beside it is neither given nor counted,
+and the tutor says that it hasn't done everything. Typing a clue left earlier opens it as it was.
+
 | | Practice | The user's own clue |
 |---|---|---|
 | Clue | one from the database the user hasn't seen, of one technique if they ask | typed in one message, with its length and any letters |
@@ -64,7 +68,11 @@ calling tools to test ideas. The session ends with a recap of the full parse.
   then replaced.
 - A clue the user typed is opened only with words, a length and letters found in their messages.
 - The answer of a clue they left unfinished stays secret for the rest of the conversation.
-- The user can reveal the answer at any time. No streaks or points.
+- The user can reveal the answer at any time. No streaks or points. The button reveals at once. A
+  typed request is first answered with "Shall I show you the answer?", because misreading "please
+  don't reveal it" can't be undone; only a yes straight after that question reveals.
+- A letter that doesn't fit an unproven answer hides that answer as a best guess, but it is kept
+  and stays secret: the letter may be corrected.
 - Never show Fifteensquared explanations word for word.
 
 ## Data
@@ -82,7 +90,7 @@ calling tools to test ideas. The session ends with a recap of the full parse.
 - Chats: messages and events are deleted 3 months after the session was last used. The session
   itself stays (clue, result, hints used, wrong guesses), because memory and the counts need it.
 - A conversation groups the sessions of one chat, so a reload restores all of it. What was said
-  with no clue open is deleted after 3 months too.
+  with no clue open is deleted after 3 months too, also when the chat itself is still in use.
 - Practice: never a clue the user solved. One they revealed or left can return after 2 weeks.
   Opening a clue isn't playing it: it stays unplayed (behind those opened longer ago), and
   neither it nor the clue being played is counted.

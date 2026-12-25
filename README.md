@@ -96,7 +96,8 @@ sits above the chat and follows it: letters you mention and parts you ask about 
 When the explanation is known, you choose what to be told: the definition, the indicator, the
 fodder, a letter, and so on, by tapping a suggestion or just asking, and the words light up in
 the clue. When it isn't, the tutor says so and offers its thoughts. You can type a guess, a
-question or a theory at any time.
+question or a theory at any time. The Reveal button shows the answer at once; if you type that
+you want it, the tutor checks first. To go back to a clue you left, type it in again.
 
 The AI model does the reasoning and the talking, and calls the same tools as the solver to
 test ideas. Code checks each reply for the answer before you see it, so it isn't given away

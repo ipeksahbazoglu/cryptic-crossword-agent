@@ -5,16 +5,24 @@ functions make sure that each of them really is in the user's own words.
 """
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 from cryptic_agent.models import enumeration_lengths, normalize_answer, normalize_phrase
 
 WORD = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
-LENGTH = re.compile(r"\d+(?!\d|st\b|nd\b|rd\b|th\b)", re.I)  # "7" but not "5th"
+LENGTH = re.compile(  # "7", but not "5th", "letter 5" or "5 is S": those are places
+    r"(?<!\d)(?<!letter )(?<!place )(?<!position )\d+"
+    r"(?!\d|st\b|nd\b|rd\b|th\b|\s*(?:is|=)\s*(?-i:[A-Z])\b)",
+    re.I,
+)
 NUMBERS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
-NUMBERS += ["eleven", "twelve", "thirteen", "fourteen", "fifteen"]
+NUMBERS += ["eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen"]
+NUMBERS += ["eighteen", "nineteen"]
+for tens in ("twenty", "thirty"):
+    NUMBERS += [tens, *(f"{tens} {unit}" for unit in NUMBERS[:9])]
+NUMBERS.append("forty")
 ENUMERATED = re.compile(  # "... garden (6)" at the end of a line or of a quotation
-    r"([^\n]*[^\s\n])\s*[(\[]\s*\d+(?:\s*[,\-–]\s*\d+)*(?:\s+letters)?\s*[)\]]"
+    r"([^\n]*[^\s\n])\s*[(\[]\s*(\d+(?:\s*[,\-–]\s*\d+)*)(?:\s+letters)?\s*[)\]]"
     r"(?=[\s.!?*]*(?:$|[\"”’'»]))",
     re.M | re.I,
 )
@@ -35,20 +43,39 @@ def outside(clue: str, text: str) -> str | None:
     return None
 
 
+def as_enumeration(length: str) -> str:
+    """A length as a clue prints it: '(7 letters)' or 'seven' -> '7', '3 4' -> '3,4'."""
+    length = re.sub(r"[()]|\bletters?\b", "", length, flags=re.I).strip()
+    word = normalize_phrase(length)
+    if word in NUMBERS:
+        return str(NUMBERS.index(word) + 1)
+    return re.sub(r"\s", "", re.sub(r"(?<=\d)\s+(?=\d)", ",", length))
+
+
 def says_length(enumeration: str, pattern: str, text: str) -> bool:
     """Whether the user gave this length, as numbers or through a pattern of that size."""
     lengths = enumeration_lengths(enumeration)
-    if pattern and slots(pattern) in slots(text) and len(slots(pattern)) == sum(lengths):
-        return True
-    words = normalize_phrase(text).split()
+    if pattern:
+        given, typed = read_pattern(pattern, sum(lengths), text)
+        if typed and len(given) == sum(lengths):
+            return True
+    words = f" {normalize_phrase(text)} "
     said = {int(n) for n in LENGTH.findall(text)}
-    said |= {n for n, word in enumerate(NUMBERS, 1) if word in words}
+    said |= {n for n, word in enumerate(NUMBERS, 1) if f" {word} " in words}
     return set(lengths) <= said
 
 
-def slots(pattern: str) -> str:
+def slots(pattern: str, dash: str = "") -> str:
     """One character per letter, '?' for a gap: 't.e_ s?n' -> 'T?E?S?N'."""
-    return re.sub(r"[_.*]", "?", re.sub(r"[\s,\-/]", "", pattern)).upper()
+    return re.sub(r"[_.*]", "?", re.sub(r"[\s,/]", "", pattern).replace("-", dash)).upper()
+
+
+def read_pattern(pattern: str, size: int, text: str) -> tuple[str, bool]:
+    """The pattern's slots, and whether the user typed it. A dash may stand between words
+    (T?E-S?N) or for a gap (T-E-S-N): whichever makes it the right size."""
+    dash = "?" if len(slots(pattern)) != size and len(slots(pattern, "?")) == size else ""
+    given = slots(pattern, dash)
+    return given, bool(given) and given in slots(text, dash)
 
 
 def fill(known: str, pattern: str, letters: Sequence[tuple[int, str]], text: str) -> str:
@@ -56,28 +83,31 @@ def fill(known: str, pattern: str, letters: Sequence[tuple[int, str]], text: str
     A '?' for a letter takes one out. InvalidInputError says what doesn't fit."""
     size = len(known)
     filled = list(known)
-    given = slots(pattern)
+    given, pattern_typed = read_pattern(pattern, size, text)
     if given:
         if not re.fullmatch(r"[A-Z?]+", given) or len(given) != size:
             raise InvalidInputError(
                 f"the known letters should fill {size} places, with ? for a gap."
             )
         filled = [new if new != "?" else old for new, old in zip(given, filled, strict=True)]
+    named_now = list(given or "?" * size)
     for place, named in letters:
         letter = named.strip().upper()
         if not 1 <= abs(place) <= size:
             raise InvalidInputError(f"there is no place {place}: the answer has {size} letters.")
         if not re.fullmatch(r"[A-Z?]", letter):
             raise InvalidInputError("there should be one letter from A to Z for each place.")
-        filled[place - 1 if place > 0 else place] = letter
+        at = place - 1 if place > 0 else place
+        filled[at] = named_now[at] = letter
+    together = "".join(named_now)  # "begins with tr" names T and R side by side
     typed = {
         letter
-        for word in WORD.findall(text)
-        if len(word) == 1 or word.isupper()
+        for word in WORD.findall(re.sub(r"\ba(?= [A-Z]\b)", "", text))  # "I have a T"
+        if len(word) == 1 or word.isupper() or normalize_answer(word) in together
         for letter in normalize_answer(word)
     }
     new = {letter for letter, old in zip(filled, known, strict=True) if letter != old} - {"?"}
-    if given and given in slots(text):
+    if pattern_typed:
         typed |= set(given)
     if new - typed:
         raise InvalidInputError(
@@ -87,9 +117,27 @@ def fill(known: str, pattern: str, letters: Sequence[tuple[int, str]], text: str
     return "".join(filled)
 
 
-def presented_clues(text: str) -> list[str]:
-    """What a reply sets out as a clue: words that end in an enumeration, like '... (6)'."""
-    return [m[1] for m in ENUMERATED.finditer(text)]
+def presented_clues(text: str, answers: Collection[str] = ()) -> list[str]:
+    """What a reply sets out as a clue: words that end in an enumeration, like '... (6)'.
+    Not an answer with its length, 'gives MARBLES (7)', nor a count, 'has seven letters (7)'."""
+    return [
+        m[1]
+        for m in ENUMERATED.finditer(text)
+        if not _is_counted(m[1], sum(enumeration_lengths(m[2])), answers)
+    ]
+
+
+def _is_counted(before: str, size: int, answers: Collection[str]) -> bool:
+    if any(f" {normalize_phrase(before)}".endswith(f" {answer.lower()}") for answer in answers):
+        return True
+    # All the capitals at the end, so that a clue printed in capitals is still a clue.
+    capitals = re.search(r"(?:\b[A-Z]+\b[\s\-]*)+[\"”’'*]*$", before)
+    if capitals and len(normalize_answer(capitals[0])) == size:
+        return True
+    count = re.search(r"(\w+(?:[ -]\w+)?)[ -]letters?(?: \w+){0,2}$", before, re.I)
+    said = normalize_phrase(count[1]).split() if count else []
+    number = NUMBERS[size - 1] if 0 < size <= len(NUMBERS) else ""
+    return bool(said) and (said[-1] in (str(size), number) or " ".join(said) == number)
 
 
 def is_one_of(presented: str, clues: Sequence[str], typed: Sequence[str]) -> bool:

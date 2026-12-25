@@ -60,6 +60,10 @@ A rough parse from earlier, which code could not prove:
 {parse}
 Not proven: {problems}"""
 
+RULED_OUT = """\
+The letters they have rule that answer out, so look for another one. Still never name it: a letter
+may turn out to be wrong."""
+
 VERIFY_PARSE = (
     "Check a full parse of this clue with code. The only way a parse becomes certain. "
     + WORKSHEET_GUIDE
@@ -80,7 +84,8 @@ wordplay named in this message, else "" ("another one!" names none).
 own_clue: they typed a clue of their own to work on, or the part of it you asked for. clue: its
 words exactly as typed, without length and letters. length: 7, or 3,4 for two words. letters: those
 they named a place for, 1 the first and -1 the last. pattern: only one they typed, like T???S??,
-copied exactly. Never fill in what they didn't type.
+copied exactly. Length and letters may also be in their message before. Never fill in what they
+didn't type.
 known_letters: they tell you letters they have in the open clue, as above; ? takes one out.
 show_part: they ask to be told something about the open clue, however they put it, or say yes to
 the tutor's offer of it. part: definition, indicator (which word says what to do), fodder (the words
@@ -228,6 +233,7 @@ def system_prompt(
     *,
     known: bool,
     secret: bool,
+    ruled_out: bool = False,
 ) -> str:
     """Everything the model should know about the open clue right now."""
     parts = [TUTOR, clue_prompt(clue, enumeration, pattern)]
@@ -239,8 +245,10 @@ def system_prompt(
         if worksheet and verdict:
             problems = "; ".join(f"{c.name}: {c.detail}" for c in verdict.checks if not c.passed)
             parts.append(ROUGH_PARSE.format(parse=parse, problems=problems))
+        if ruled_out:
+            parts.append(RULED_OUT)
     if secret:
-        way_out = REVEAL if known else BEST_GUESS if worksheet else NO_GUESS_YET
+        way_out = REVEAL if known else BEST_GUESS if worksheet and not ruled_out else NO_GUESS_YET
         parts.append(KEEP_SECRET + " " + way_out)
     elif worksheet:
         parts.append(ANSWER_IS_OUT.format(answer=worksheet.answer))

@@ -2,7 +2,8 @@
 
     POST /api/conversations                 (a new chat)            -> messages, state
     GET  /api/conversations/{id}            (503 without a database) -> messages, state
-    POST /api/conversations/{id}/turn       {action, text}          -> messages, state, warning
+    POST /api/conversations/{id}/turn       {action, text, session} -> messages, state, warning
+                                            (409 with the state if another clue is open by now)
     GET  /api/conversations/{id}/progress                           -> what a turn is doing
     GET  /api/progress                                              -> struggles by technique
     GET  /api/info                                                  -> why nothing is being saved
@@ -17,6 +18,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import AfterValidator, BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -27,6 +29,10 @@ from cryptic_agent.tutor.typed import InvalidInputError
 
 STATIC = Path(__file__).parent / "static"
 NO_DATABASE = "I can't reach the database just now. Please try again in a moment."
+MOVED_ON = (
+    "This chat has moved on to another clue, perhaps in another tab. I've brought the display up "
+    "to date: please try that again."
+)
 NO_RESUME = (
     "I can't reopen your last chat without the database. It's still saved: restart the chat "
     "once Postgres is running, then reload this page. Until then, this is a new one."
@@ -37,6 +43,7 @@ Text = Annotated[str, AfterValidator(lambda text: text.replace("\0", ""))]
 class TurnRequest(BaseModel):
     action: Action
     text: Text = Field(default="", max_length=500)
+    session: str | None = None  # the clue the page is showing, as `state` names it
 
 
 def create_app(tutor: Tutor) -> FastAPI:
@@ -62,12 +69,14 @@ def create_app(tutor: Tutor) -> FastAPI:
         chat, messages = tutor.open()
         return {"messages": [asdict(m) for m in messages], "state": state(chat)}
 
-    @app.post("/api/conversations/{chat_id}/turn")
-    def turn(chat_id: str, request: TurnRequest) -> dict[str, Any]:
+    @app.post("/api/conversations/{chat_id}/turn", response_model=None)
+    def turn(chat_id: str, request: TurnRequest) -> dict[str, Any] | JSONResponse:
         chat = find(chat_id)
         if not chat.lock.acquire(blocking=False):
             raise HTTPException(409, "I'm still thinking about your last message.")
         try:
+            if request.session != (chat.session.id if chat.session else None):
+                return JSONResponse({"detail": MOVED_ON, "state": state(chat)}, 409)
             messages = tutor.turn(chat, request.action, request.text)
             return {
                 "messages": [asdict(m) for m in messages],

@@ -40,6 +40,7 @@ async function api(path, body) {
     const known = typeof data.detail === "string";
     const error = new Error(known ? data.detail : "Something went wrong. Please try that again.");
     error.status = response.status;
+    error.state = data.state; // sent when this page was showing an old clue
     throw error;
   }
   return data;
@@ -187,7 +188,9 @@ async function turn(action, text = "", shown = text) {
   watchProgress(state.id);
   let done = false;
   try {
-    const reply = await api(`/api/conversations/${state.id}/turn`, { action, text });
+    const reply = await api(`/api/conversations/${state.id}/turn`, {
+      action, text, session: state.clue?.session ?? null,
+    });
     state = reply.state;
     if (state.saved) localStorage.setItem(OPEN, state.id);
     warn(reply.warning);
@@ -195,12 +198,18 @@ async function turn(action, text = "", shown = text) {
     reply.messages.forEach(addMessage);
     done = true;
   } catch (error) {
+    if (error.state) {
+      state = error.state;
+      draw();
+    }
     addMessage({ kind: "error", text: error.message });
   }
   setBusy(false);
   scrollToEnd();
-  // The button that had focus may be gone: don't leave keyboard users nowhere.
-  if (!focused.isConnected || focused === document.body) $("message").focus({ preventScroll: true });
+  // The button they pressed was disabled, or is gone: don't leave keyboard users nowhere.
+  if ([document.body, focused].includes(document.activeElement)) {
+    $("message").focus({ preventScroll: true });
+  }
   return done;
 }
 

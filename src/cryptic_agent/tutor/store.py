@@ -252,6 +252,12 @@ class Store:
                 "WHERE last_used_at < %s - interval '3 months'",
                 [self.now()],
             )
+            # One still in use keeps nothing that old either; see Conversation.since.
+            conn.execute(
+                "UPDATE conversations SET snapshot = jsonb_set(snapshot, '{history}', '[]') "
+                "WHERE (snapshot ->> 'since')::timestamptz < %s - interval '3 months'",
+                [self.now()],
+            )
             old = conn.execute(
                 "UPDATE sessions SET snapshot = NULL "
                 "WHERE last_used_at < %s - interval '3 months' RETURNING id",

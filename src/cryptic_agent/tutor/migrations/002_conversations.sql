@@ -10,7 +10,8 @@ CREATE TABLE conversations (
 INSERT INTO conversations (id, started_at, last_used_at, snapshot)
 SELECT id, started_at, last_used_at,
        CASE WHEN snapshot IS NOT NULL
-            THEN jsonb_build_object('history', coalesce(snapshot -> 'history', '[]')) END
+            THEN jsonb_build_object('history', coalesce(snapshot -> 'history', '[]'),
+                                    'since', started_at) END
 FROM sessions;
 
 ALTER TABLE sessions ADD COLUMN conversation_id text REFERENCES conversations;

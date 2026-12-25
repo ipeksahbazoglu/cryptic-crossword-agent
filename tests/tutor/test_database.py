@@ -433,6 +433,7 @@ def test_an_unproven_parse_is_neither_answered_counted_nor_practised(
     # Proven in the chat later: the session moves to the new parse, which is the tutor's.
     query(store, f"DELETE FROM sessions WHERE id <> '{first.id}' RETURNING 1")
     page.chat.session = first
+    page.look()
     page.replies(call("verify_parse", **PROVEN), say("Good.")).say("anagram?")
     assert query(store, f"SELECT answer {own}") == [("TREASON",)]
     assert query(
@@ -643,7 +644,7 @@ def test_down_during_a_chat_the_turn_still_works(
 ) -> None:
     def warned(action: str) -> str:
         page.replies(say("Here."))
-        response = page.http.post(f"{page.url}/turn", json={"action": action}).json()
+        response = page.http.post(f"{page.url}/turn", json=page.look().sends(action)).json()
         assert response["messages"][-1]["text"] == "Here."
         return str(response["warning"])
 
@@ -909,8 +910,46 @@ def test_what_was_said_without_a_clue_goes_after_three_months_too(
     page.replies(say("Backwards.")).say("what's a reversal?")
     clock.forward(days=40)
 
+    assert "what's an anagram?" in str(query(store, "SELECT snapshot FROM conversations"))
     assert store.prune() == 3
+    assert "what's an anagram?" not in str(query(store, "SELECT snapshot FROM conversations"))
     assert [m["text"] for m in page.resume()["messages"]] == ["what's a reversal?", "Backwards."]
+
+
+def test_a_running_server_forgets_old_words_too(
+    page: SavedPage, store: Store, clock: Clock
+) -> None:
+    for text in ("first", "second", "third"):  # never 3 months between two of them
+        page.replies(say("Hm.")).say(text)
+        clock.forward(days=50)
+
+    saved = str(query(store, "SELECT snapshot FROM conversations"))
+    assert "third" in saved and "first" not in saved
+    assert "first" not in str(page.chat.loose)
+
+
+def test_what_was_typed_before_the_first_clue_is_not_kept_with_it(
+    page: SavedPage, lexicon_path: Path, store: Store
+) -> None:
+    clue = "Crime of broken Senator"
+    page.replies(want("own_clue", clue=clue), say("How long?")).say(clue)
+    again = restarted(page, lexicon_path, store)
+    again.resume()
+    again.replies(want("own_clue", clue=clue, length="7")).say("7")  # it is still understood
+    assert again.state["words"] == clue.split() and again.chat.loose == []
+
+
+def test_a_reopened_clue_is_the_open_one_after_a_restart(
+    page: SavedPage, lexicon_path: Path, store: Store
+) -> None:
+    first = page.turn("practice").session
+    page.replies(want("practice_clue")).say("another")
+    page.replies(want("own_clue", clue=first.clue)).say(f"back to {first.clue}")
+    assert page.session.id == first.id
+
+    again = restarted(page, lexicon_path, store)
+    assert again.resume()["state"]["clue"]["session"] == first.id
+    assert [s.answer for s in again.chat.past] == ["LEMON"]
 
 
 def test_asking_for_another_clue_is_not_playing_this_one(page: SavedPage, store: Store) -> None:
