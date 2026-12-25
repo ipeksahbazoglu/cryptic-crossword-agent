@@ -2,7 +2,7 @@
 
 This guide follows the code function by function. Every output shown came from running the real code on made-up clues. Where the LLM's side is scripted, it says so.
 
-It describes the solver and tutor on `main` at commit `836398f`. [Section 11](#11-what-pr-33-changes-in-the-tutor) covers what pull request #33, the straight chat, changes.
+It describes the solver as of commit `836398f`, and the tutor as pull request #33, the straight chat, leaves it. [Section 11](#11-what-pr-33-changed-in-the-tutor) lists what that changed.
 
 **The main idea:** an LLM is good at suggesting what a clue might mean and bad at letters, counting and knowing when it's wrong. So the LLM only ever *proposes*. Code gathers evidence before it, runs tools for it, limits it, and decides whether its proposal is proven.
 
@@ -441,32 +441,74 @@ return "pencilled"
 
 The solver answers one question and ends. The tutor holds a conversation, so it needs state.
 
-### Session: what it remembers
+### Conversation and Session: what it remembers
 
-| Field | Purpose |
+A `Conversation` is one chat. It holds many clues, and each clue is a `Session`.
+
+| `Conversation` field | Purpose |
+|---|---|
+| `session` | the open clue, shown in the display. `None` until there is one |
+| `past` | clues they left or finished. Unfinished answers stay secret |
+| `history` | the last 8 messages for the LLM |
+| `loose` | what you typed before the first clue. Cleared when a clue opens, and not saved |
+| `since` | nothing in `history` is older than this, so old words can be forgotten after 3 months |
+| `lock` | allows one turn at a time |
+
+| `Session` field | Purpose |
 |---|---|
 | `worksheet`, `verdict` | the explanation, proven or rough |
 | `known` | is it proven? This decides which buttons appear |
+| `pattern` | the letters you have, `?` for a gap |
 | `finished`, `revealed` | is the answer out, and was it shown rather than found? |
-| `history` | messages for the LLM |
-| `said`, `replies` | everything you typed, everything the tutor said |
+| `said`, `replies` | everything you typed about it, everything the tutor said |
 | `offered`, `tried` | words you gave as answers; answers the LLM has tested |
 | `shown`, `given` | highlighted parts; letters given as hints |
+| `unexplained` | a letter whose explanation failed, so asking again gives the same one |
 | `hints`, `wrong_guesses` | counted for your progress |
-| `lock` | allows one turn at a time |
 
-`answer` and `options()` are calculated from these, not stored, so they can't disagree with them.
+`answer`, `clashes()`, `ruled_out` and `options()` are calculated from these, not stored, so they can't disagree with them. `ruled_out` means that your letters don't fit an unproven answer. The answer is then no longer offered as a best guess, but it is kept and stays secret, because the letter may be corrected.
 
 ### One turn, from click to reply
 
-1. **`web.py` receives the request** and tries `session.lock.acquire(blocking=False)`. If a turn is running you get a 409, "I'm still thinking about your last message". Without the lock, two requests could change one session at the same time.
-2. **`turn()`** calls `_understand()`, which recognises a plain "yes", "I give up", or exactly the right answer. It then checks that the action is allowed right now.
-3. **Your message is saved first**, before any LLM call, so a crash doesn't lose it.
-4. **`_act()`** updates the session and chooses an instruction. For Indicator that is `prompts.ASKED["indicator"]`.
-5. **`_reply()`** talks to the LLM and checks the result.
-6. **Errors become messages.** `RateLimitedError` gives "I've used up my allowance", and other LLM errors give "please try that again".
-7. **If a proof appeared during the turn**, "That parse is proven" is added.
-8. **The replies are saved**, and `session.state()` goes to the page. It contains only what you're allowed to see.
+1. **`web.py` receives the request** and tries `chat.lock.acquire(blocking=False)`. If a turn is running you get a 409, "I'm still thinking about your last message". Without the lock, two requests could change one chat at the same time.
+2. **It compares the clue your page shows** with the one that is open. If another tab has moved on, you get a 409 with the current state, and the page redraws. Otherwise a Reveal tapped on one clue could show the answer to another.
+3. **`turn()`** checks that a tapped option is allowed right now.
+4. **Your message is saved first**, before any LLM call, so a crash doesn't lose it.
+5. **`_act()`** chooses the route. A tap goes straight to `_show()`. Exactly the right answer goes to `_judge()`. Everything else you type goes to `_do()`, below.
+6. **`_reply()`** talks to the LLM and checks the result.
+7. **Errors become messages.** `RateLimitedError` gives "I've used up my allowance", and other LLM errors give "please try that again".
+8. **If a proof appeared during the turn**, "That parse is proven" is added.
+9. **The replies are saved**, and `chat.state()` goes to the page. It contains only what you're allowed to see.
+
+### A typed message: read, do, reply (`_do`)
+
+**1. `_read()` finds out what you want.** It is a small LLM call with a strict schema, on low effort. It sees the clue and the last 4 messages, and returns steps such as `{"want": "practice_clue"}` or `{"want": "submit_guess", "word": "marbles"}`. The schema is built for the moment, so with no clue open there is no `submit_guess`. If the call returns something unusable, the message is treated as just talk.
+
+**2. `_Doing` carries the steps out.** This is plain code, with one method for each want:
+
+| Want | What code does |
+|---|---|
+| `practice_clue` | picks a clue you haven't played, of one kind if you asked |
+| `own_clue` | checks it with `typed.py`, then opens it, or reopens it if you left it earlier |
+| `known_letters` | fills in `pattern` |
+| `show_part` | highlights the part and counts the hint |
+| `submit_guess` | compares the word with the answer |
+| `progress` | reads the counts from the database |
+| `talk` | nothing |
+
+Each method returns a note that tells the LLM what to say. If something can't be done, the note says what is missing.
+
+`run_all()` decides the order when a message wants several things. A new clue takes up the whole reply. So a hint asked for in the same message waits, and if a clue did open, the hint is neither given nor counted, and you are told that not everything was done. Letters that follow a clue of your own go in before it is solved.
+
+**3. The reply.** A new clue is introduced by a fixed sentence, because the LLM once described a clue it had made up. Anything else goes to `_reply()`, with the notes as its instruction.
+
+**Why not tools?** In a live test, the LLM often skipped these actions when they were optional tools. It gave a hint without reporting it, and once solved a typed clue out loud. A required field can't be skipped. This is a general pattern: **use a tool when the LLM may choose, and a required field when it must decide.** A strict schema makes it answer, but it can still misread you.
+
+**So nothing the LLM reads is taken on trust:**
+
+- `typed.py` confirms that the clue, its length and its letters appear in your own words.
+- A guess counts only if the word is in your current message: `if session.finished or not mentions(guess, self.message): return ""`. Without this, the LLM could submit guesses for you until one was right.
+- A typed request for the answer gets a fixed question, "Shall I show you the answer?". Only a yes to that very question reveals it. A misread "please don't reveal it" couldn't be undone. The Reveal button works at once.
 
 ### What the LLM is sent
 
@@ -475,7 +517,7 @@ The solver answers one question and ends. The tutor holds a conversation, so it 
 ```python
 messages = [
     {"role": "system", "content": system},  # who it is, the clue, the parse, what is secret
-    *session.history[-8:],  # recent chat, 800 characters per message
+    *chat.history[-8:],  # recent chat, 800 characters per message
     {"role": "user", "content": said},  # your message
     {"role": "system", "content": instruction},  # what to do with it
 ]
@@ -496,22 +538,15 @@ The LLM is told the answer on purpose. A tutor that doesn't know it can't tell a
 
 ### Tools in a chat turn
 
-Tools are allowed for typed messages, unfinished guesses and "share your thoughts". Other buttons have a known explanation, so they need none. `_use_tools()` is a simpler loop of up to 4 rounds, ending when the LLM replies in words. Two tools exist only here.
+Tools are allowed when there is something to test: a theory or question, a guess that isn't settled, letters for an unproven clue, and "share your thoughts". Other parts have a known explanation, so they need none.
 
-**`verify_parse`** runs `verify()` on an explanation the LLM and you reached together. If it's confirmed, the session changes from unknown to known and the buttons appear. This tool *changes the session*, unlike the lookups.
+`_use_tools()` runs up to 8 rounds (`MAX_ROUNDS`), ending when the LLM replies in words. The LLM is told the limit. As in the solver, an identical call in the same turn isn't run again: the LLM gets `REPEATED_CALL_NOTE` instead. Otherwise 8 rounds could be spent on one question.
 
-**`submit_guess(word)`** is for when you offer an answer in a sentence. The LLM judges *whether you're guessing*, which is language. Code judges *whether it's right*, which is comparison. The word must appear in your current message:
-
-```python
-if not mentions(guess, message):
-    return {"error": "They did not type that word in this message, so it is no guess."}
-```
-
-Without this, the LLM could submit guesses for you until one was right.
+One tool exists only here. **`verify_parse`** runs `verify()` on an explanation the LLM and you reached together. If it's confirmed, the session changes from unknown to known and the buttons appear. This tool *changes the session*, unlike the lookups, so it may be called again with the same explanation if the session has changed since.
 
 ### The answer check (`tutor/leaks.py`)
 
-`gives_away()` first decides *which* answers to protect. For a known clue, that's the answer. For an unproven one, it's the rough answer **and every answer the LLM has tried**. Words you typed yourself aren't secrets.
+`gives_away()` first decides *which* answers to protect. For a known clue, that's the answer. For an unproven one, it's the rough answer **and every answer the LLM has tried**. Words you typed yourself aren't secrets. `Conversation.gives_away()` asks the same about every clue you left unfinished.
 
 `leaks()` then does more than search for the word:
 
@@ -526,14 +561,17 @@ Without this, the LLM could submit guesses for you until one was right.
 
 `_completes_pieces()` also catches slow leaks. It remembers which building blocks earlier replies gave, and blocks the one that would complete the set.
 
-If the check fails, the LLM is told and gets **one** rewrite. That's checked too. If it also fails, you see one of two fixed sentences, chosen so that it doesn't contain the answer itself. The check leans towards blocking too much, because a needless rewrite costs little and a leaked answer spoils the clue.
+`_problem()` runs this check and a second one. `presented_clues()` finds anything set out like a clue, such as "... garden (6)", and blocks it unless it's a real one. An answer or a count with its length, such as "gives MARBLES (7)", isn't a clue.
+
+If a check fails, the LLM is told and gets **one** rewrite. That's checked too. If it also fails, you see a fixed sentence, chosen so that it doesn't contain the answer itself. The check leans towards blocking too much, because a needless rewrite costs little and a leaked answer spoils the clue.
 
 ### Saving (`tutor/store.py`)
 
 - Each save is one transaction, so it happens completely or not at all.
 - A failed save logs a warning and never breaks the chat. After a connection failure it stops trying for 30 seconds, so a dead database doesn't slow every turn.
 - Database statements stop after 2 seconds, so a stuck lock can't hang a chat.
-- `snapshot` stores the session as JSON, so a chat can be restored after a restart. Tool results are left out of the restored chat, since they may name the answer.
+- `snapshot` stores each session, and the conversation, as JSON, so a whole chat can be restored after a restart. Tool results are left out of the restored chat, since they may name the answer.
+- `prune()` deletes messages after 3 months. What was said with no clue open goes too, even if the chat is still in use.
 - Hint counts are plain SQL over saved sessions. No LLM is involved.
 
 ## 10. What happens when things go wrong
@@ -542,43 +580,36 @@ If the check fails, the LLM is told and gets **one** rewrite. That's checked too
 |---|---|---|
 | Tool that doesn't exist | told, loses a round | told, loses a round |
 | Bad tool arguments | error returned as the result | same |
-| Same call repeated | reminder, not run | **runs again** |
+| Same call repeated | reminder, not run | same, but `verify_parse` may run again if the session changed |
+| Message can't be read | not relevant | treated as just talk |
+| Page shows an old clue | not relevant | 409, and the page redraws |
 | Worksheet has the wrong shape | told to fix and resubmit | error returned from `verify_parse` |
 | Out of rounds | tools off, asked for a worksheet | tools off, asked to reply |
 | Empty reply | next attempt setting | one more try, then an error message |
-| Answer in the reply | not relevant | one rewrite, then a fixed sentence |
+| Answer, or a made-up clue, in the reply | not relevant | one rewrite, then a fixed sentence |
 | Per-minute limit | waits | waits, and the page says it may take a minute |
 | Daily limit | raised, evaluation stops | message; the chat is kept |
 | Database down | not used | chat continues with a warning |
 
-**Most calls possible:** a solve takes at most 3 + 5 + 3 = 11. A turn takes at most 4 + 2 + 2 = 8. Neither counts the SDK's own retries.
+**Most calls possible:** a solve takes at most 3 + 5 + 3 = 11. A typed message takes at most 1 + 8 + 2 + 2 = 13: reading, tool rounds, tries at a reply, tries at a rewrite. A tap skips the reading. Typing your own clue takes at most 1 + 11 = 12, because its introduction is fixed. None of these counts the SDK's own retries.
 
-## 11. What PR #33 changes in the tutor
+## 11. What PR #33 changed in the tutor
 
-The straight chat isn't merged, and review fixes are still being made, so details may move. The solver doesn't change.
+Sections 9 and 10 describe the tutor after this change. The solver didn't change.
 
-**Understanding becomes its own step.** `_understand()` and its phrase patterns go. Each typed message now runs in three stages:
-
-1. **`_read()`**, a small LLM call with a strict schema. It returns steps such as `{"want": "practice_clue"}` or `{"want": "submit_guess", "word": "marbles"}`. The list of allowed wants is built for the moment, so it can't choose to guess when no clue is open.
-2. **`_Doing`**, plain code, carries the steps out: opens a clue, adds letters, marks a part, compares a guess.
-3. **`_reply()`**, the second LLM call, talks about what was done.
-
-In a live test, the LLM often skipped these actions when they were optional tools. It gave a hint without reporting it, and once solved a typed clue out loud. A required field can't be skipped.
-
-This is a general pattern: **use a tool when the LLM may choose, and a required field when it must decide.**
-
-**Code checks what it read.** `typed.py` confirms that the clue, length and letters appear in your own words, so the LLM can't invent them.
-
-**A conversation holds many clues.** `Conversation` contains the open `Session` and earlier ones. Answers to clues you left unfinished stay protected.
-
-**A second check is added.** `presented_clues()` finds anything that looks like a clue, such as "... garden (6)", and blocks it unless it's real. New clues get fixed introductions, because the LLM described clues it had made up.
-
-The extra call makes the maximum 9 calls per typed message.
+| Before | After |
+|---|---|
+| one chat per clue | a `Conversation` with many clues, and a display that follows it |
+| `_understand()` matched a few phrases such as "I give up" | `_read()`, an LLM call with a required answer |
+| `submit_guess` was a tool the LLM could skip | `_Doing` compares the guess after the reading |
+| your own clue went into a form | you type it in the chat, and `typed.py` checks what was read |
+| only the open clue's answer was protected | answers of unfinished clues are too, and made-up clues are caught |
+| 4 rounds of tools, repeats run again | 8 rounds, repeats get a reminder |
 
 ## 12. Weak points
 
 1. **Tier 1's answer can be lost.** If tier 1 gives a pencilled answer and tier 2 then fails, `SolveResult` has no worksheet. Tier 2 can also replace a pencilled answer with an unsure one. Keeping the better of the two would fix both.
-2. **The tutor can repeat a tool call.** It lacks the solver's `asked` set.
+2. **The tutor can misread you.** The reading must be one of the allowed wants, but it can be the wrong one, and a wrong one can give a hint you didn't ask for. Only the reveal is checked with a question.
 3. **No total budget.** Rounds are limited, but nothing caps the tokens or time for one clue.
 4. **Containers can't be confirmed.** They're a common type, and the check is simple when both parts are clue words: does one sit inside the other? Synonyms would need the same strict evidence as charades.
 5. **Tier 2's submission isn't in strict mode.** Tool arguments are checked only after they arrive, so a malformed worksheet costs a round.
@@ -608,7 +639,7 @@ Then type `p messages` at each stop and watch the list grow.
 
 1. Why does `Check.passed` need three values?
 2. Why must a rival charade be searched for with *weaker* evidence than the answer needed?
-3. What would go wrong without the "word must be in this message" rule in `submit_guess`?
+3. What would go wrong without the "word must be in this message" rule for a guess?
 4. "Star back for planet" passes every letter check. Which check stops it, and what does it look up?
 5. Why is `submit_answer` a tool rather than an instruction to reply in JSON?
 
