@@ -91,7 +91,9 @@ remaining clue word as a link word only if it truly has no other role. confidenc
 answer; "pencilled" if one side is uncertain; "unsure" otherwise. Give runner-up
 answers in alternatives. A step can work on an earlier step's letters: give those
 letters as its fodder. For a deletion, the fodder is the word and then the word
-taken out of it ("documentaries aim"); put connecting words in link_words."""
+taken out of it ("documentaries aim"); put connecting words in link_words. For a
+container, use one step: the fodder is both parts' clue words without the indicator
+("cat nothing"), and it produces the whole answer."""
 
 WORKSHEET_PROMPT = "Now fill in the worksheet for your final answer. " + WORKSHEET_GUIDE
 

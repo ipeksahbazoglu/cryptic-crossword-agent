@@ -1,11 +1,12 @@
-"""Tier 0: solve a clue with code alone, when the fast pass or a charade explains it.
+"""Tier 0: solve a clue with code alone, when the fast pass, a charade or a container explains it.
 
 If the fast pass found a STRONG candidate (a definition at one end, wordplay from
 separate words), code can often write the whole worksheet itself. That costs no
 tokens, so it is tried first, under rules that keep it from being over-confident:
 
   - the wordplay must have a recognised indicator next to it (a charade has none:
-    every part needs strict evidence instead, see charade.py),
+    every part needs strict evidence instead, see charade.py; a container needs both,
+    see container.py),
   - every remaining clue word must be a genuine link word ("a", "for", "in", ...),
   - the worksheet must pass the same verify() as any model-written one,
   - and exactly one answer may survive: if two different answers can both be
@@ -16,6 +17,7 @@ from collections.abc import Collection
 from typing import Literal
 
 from cryptic_agent.agent.charade import Charade, charade_words, find_charades, is_link
+from cryptic_agent.agent.container import Container, find_containers
 from cryptic_agent.agent.fastpass import Candidate, FastPass, Span, clue_words
 from cryptic_agent.agent.verify import Verdict, verify
 from cryptic_agent.agent.worksheet import Worksheet, WorksheetDefinition, WorksheetStep
@@ -78,17 +80,21 @@ def _worksheets(candidate: Candidate, words: list[str]) -> list[Worksheet]:
     return sheets
 
 
-def _charade_worksheet(charade: Charade, words: list[str]) -> Worksheet:
-    span = charade.definition.span
-    return Worksheet(
-        answer=charade.answer,
-        definitions=[
-            WorksheetDefinition(
-                text=" ".join(words[span.start : span.end]),
-                position="start" if span.start == 0 else "end",
+def _parts_worksheet(found: Charade | Container, words: list[str]) -> Worksheet:
+    span = found.definition.span
+    if isinstance(found, Container):
+        steps = [
+            WorksheetStep(
+                mechanism="container",
+                indicator=found.indicator,
+                fodder=found.fodder,
+                produces=found.answer,
+                explanation=f"{found.inner.letters} ({found.inner.text!r}) inside "
+                f"{found.outer.letters} ({found.outer.text!r}), indicated by {found.indicator!r}",
             )
-        ],
-        wordplay=[
+        ]
+    else:
+        steps = [
             WorksheetStep(
                 mechanism="charade",
                 indicator=None,
@@ -96,9 +102,18 @@ def _charade_worksheet(charade: Charade, words: list[str]) -> Worksheet:
                 produces=part.letters,
                 explanation=f"{part.text!r} gives {part.letters}",
             )
-            for part in charade.parts
+            for part in found.parts
+        ]
+    return Worksheet(
+        answer=found.answer,
+        definitions=[
+            WorksheetDefinition(
+                text=" ".join(words[span.start : span.end]),
+                position="start" if span.start == 0 else "end",
+            )
         ],
-        link_words=list(charade.link_words),
+        wordplay=steps,
+        link_words=list(found.link_words),
         confidence="confirmed",
         alternatives=[],
     )
@@ -116,16 +131,17 @@ def solve_by_code(
     words = clue_words(found.clue)
     confirmed: dict[str, tuple[Worksheet, Verdict]] = {}
     sheets = [sheet for candidate in found.strong for sheet in _worksheets(candidate, words)]
-    charades = find_charades(
-        found.clue,
-        found.enumeration,
-        dictionary,
-        lexicon,
-        strict=True,
-        pattern=pattern,
-        exclude_urls=exclude_urls,
-    )
-    sheets += [_charade_worksheet(c, charade_words(found.clue)) for c in charades]
+    for find in (find_charades, find_containers):
+        explained = find(
+            found.clue,
+            found.enumeration,
+            dictionary,
+            lexicon,
+            strict=True,
+            pattern=pattern,
+            exclude_urls=exclude_urls,
+        )
+        sheets += [_parts_worksheet(e, charade_words(found.clue)) for e in explained]
     for sheet in sheets:
         verdict = verify(
             sheet,

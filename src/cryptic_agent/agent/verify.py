@@ -20,6 +20,10 @@ The model's own confidence is never enough. An answer is CONFIRMED only when:
     (charade.py), the parts run in clue order with only link words around them, and
     the clue explains no other answer as a charade, even on loose evidence and as
     separate words (CAR PAL for CAR PET at (3,3)),
+  - if any step is a container: it is the only step, both parts have strict evidence, a
+    known container indicator stands between them with only link words around, and the
+    clue explains no other answer as a container or a charade, even on loose evidence
+    (container.py),
   - and the model itself is not unsure.
 Otherwise it is PENCILLED (fits, but not proven) or UNSURE (doesn't even fit).
 
@@ -51,6 +55,12 @@ from cryptic_agent.agent.charade import (
     find_charades,
     in_clue_order,
     is_link,
+)
+from cryptic_agent.agent.container import (
+    explain_container,
+    fills_clue,
+    find_containers,
+    is_container_indicator,
 )
 from cryptic_agent.agent.worksheet import Worksheet, WorksheetStep
 from cryptic_agent.lexicon.store import Lexicon
@@ -222,10 +232,24 @@ def _check_step(
             detail = " + ".join(f"{p.letters} ({p.text})" for p in parts)
             return Check(name=name, passed=True, detail=detail)
         return Check(name=name, passed=None, detail="no past clue or abbreviation for this")
+    if step.mechanism == "container" and lexicon is not None:
+        if not step.indicator or not is_container_indicator(step.indicator, lexicon, exclude_urls):
+            return Check(name=name, passed=None, detail="no known container indicator")
+        nested = explain_container(step.fodder, produces, lexicon, exclude_urls)
+        if nested:
+            outer, inner = nested[0]
+            detail = f"{inner.letters} ({inner.text}) inside {outer.letters} ({outer.text})"
+            return Check(name=name, passed=True, detail=detail)
+        return Check(
+            name=name,
+            passed=None,
+            detail="no past clue or abbreviation puts one part of the fodder inside the other",
+        )
     return Check(name=name, passed=None, detail="can't be checked by code yet")
 
 
-def _charade_problems(
+def _synonym_problems(
+    mechanism: Literal["charade", "container"],
     worksheet: Worksheet,
     step_checks: list[Check],
     clue: str,
@@ -235,15 +259,14 @@ def _charade_problems(
     pattern: str | None,
     exclude_urls: Collection[str],
 ) -> list[str]:
-    """Why a parse with a charade step can't be trusted. Synonyms are weaker evidence
-    than letters, so nothing may be left open."""
+    """Why a parse with a charade or container step can't be trusted. Synonyms are weaker
+    evidence than letters, so nothing may be left open."""
     if lexicon is None:
         return ["no lexicon to check the parts"]
     problems: list[str] = []
-    if any(s.mechanism != "charade" for s in worksheet.wordplay) or not all(
-        c.passed for c in step_checks
-    ):
-        problems.append("not every step is a supported charade")
+    steps = worksheet.wordplay
+    if any(s.mechanism != mechanism for s in steps) or not all(c.passed for c in step_checks):
+        problems.append(f"not every step is a supported {mechanism}")
 
     words = normalize_phrase(clue).split()
     size = (
@@ -251,20 +274,34 @@ def _charade_problems(
     )
     at_start = bool(size) and worksheet.definitions[0].position == "start"
     rest = words[size:] if at_start else words[: len(words) - size]
-    fodders = [normalize_phrase(s.fodder).split() for s in worksheet.wordplay]
-    if len(worksheet.definitions) != 1 or not in_clue_order(rest, fodders):
-        problems.append("not one definition, then parts in clue order and link words")
+    if mechanism == "charade":
+        fodders = [normalize_phrase(s.fodder).split() for s in steps]
+        in_place = in_clue_order(rest, fodders)
+        order = "parts in clue order"
+    else:
+        in_place = any(
+            fills_clue(rest, parts, steps[0].indicator or "")
+            for parts in explain_container(
+                steps[0].fodder, steps[0].produces, lexicon, exclude_urls
+            )
+        )
+        order = "one container with its indicator between the parts"
+    if len(worksheet.definitions) != 1 or not in_place:
+        problems.append(f"not one definition, then {order} and link words")
 
-    found = find_charades(
-        clue,
-        enumeration,
-        dictionary,
-        lexicon,
-        strict=False,
-        pattern=pattern,
-        exclude_urls=exclude_urls,
-    )
-    if rivals := sorted({c.answer for c in found} - {normalize_answer(worksheet.answer)}):
+    found: set[str] = set()
+    for find in (find_charades, find_containers) if mechanism == "container" else (find_charades,):
+        explained = find(
+            clue,
+            enumeration,
+            dictionary,
+            lexicon,
+            strict=False,
+            pattern=pattern,
+            exclude_urls=exclude_urls,
+        )
+        found |= {e.answer for e in explained}
+    if rivals := sorted(found - {normalize_answer(worksheet.answer)}):
         problems.append(f"the clue also explains {', '.join(rivals[:5])}")
     return problems
 
@@ -304,19 +341,19 @@ def _other_words(
 
 
 # Measured on tier 0 (PR #28): with the thesaurus counting, 2 wrong confirms in 31,720
-# clues (TERSE, SPONGE); without it 0, at the cost of 105 right ones. Charades never
-# count the thesaurus, whatever this says.
+# clues (TERSE, SPONGE); without it 0, at the cost of 105 right ones. Charades and
+# containers never count the thesaurus, whatever this says.
 THESAURUS_COUNTS = False
 
 
 def _means(
-    text: str, answer: str, lexicon: Lexicon, exclude_urls: Collection[str], *, charade: bool
+    text: str, answer: str, lexicon: Lexicon, exclude_urls: Collection[str], *, synonyms: bool
 ) -> bool:
     """Does the lexicon link this definition to the answer?"""
     if answer in accepted_answers(text, lexicon, exclude_urls):
         return True
     thesaurus = {t for v in _variants(text) for t in lexicon.synonyms(v, length=len(answer))}
-    return THESAURUS_COUNTS and not charade and answer in thesaurus
+    return THESAURUS_COUNTS and not synonyms and answer in thesaurus
 
 
 def verify(
@@ -458,9 +495,12 @@ def verify(
     others = sorted(
         {w for i in verified for w in _other_words(steps[i], fodders[i], answer, dictionary)}
     )
-    charade = any(s.mechanism == "charade" for s in steps)
-    if charade:
-        problems = _charade_problems(
+    synonyms = any(s.mechanism in ("charade", "container") for s in steps)
+    for mechanism in ("charade", "container"):
+        if all(s.mechanism != mechanism for s in steps):
+            continue
+        problems = _synonym_problems(
+            mechanism,
             worksheet,
             step_checks,
             clue,
@@ -472,16 +512,16 @@ def verify(
         )
         checks.append(
             Check(
-                name="charade is certain",
+                name=f"{mechanism} is certain",
                 passed=None if problems else True,
-                detail="; ".join(problems) or "every part supported, no rival charade",
+                detail="; ".join(problems) or "every part supported, no rival answer",
             )
         )
     # Mechanics prove letters, not meaning: "Star back for planet" is RATS, and another
     # mechanism may make another word of the same clue. Past clues only: with the
     # thesaurus, "Clear" broke a tie for TERSE (RESET) and "tub" was SPONGE (BREATH).
     supported = lexicon is not None and all(
-        _means(d.text, answer, lexicon, exclude_urls, charade=charade)
+        _means(d.text, answer, lexicon, exclude_urls, synonyms=synonyms)
         for d in worksheet.definitions
     )  # each one: a second "definition" could soak up a word nothing else explains
     checks.append(
