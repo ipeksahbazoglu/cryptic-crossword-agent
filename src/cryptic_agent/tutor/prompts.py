@@ -91,11 +91,14 @@ show_part: they ask to be told something about the open clue, however they put i
 the tutor's offer of it. part: definition, indicator (which word says what to do), fodder (the words
 worked on), technique (the kind of wordplay), blocks (the pieces of the answer), letter (one more
 letter), thoughts (what each part could be), recap (the full parse), start (try to solve it again).
-reveal and best_guess give the answer itself: only when they clearly ask for it, not when stuck.
+The answer itself is part reveal or best_guess: only when they clearly ask for it, or give up on
+the clue ("I give up" is show_part, not a wish for another clue).
+Being stuck names no part, and a guess at how the clue works doesn't ask for one: those are talk.
 submit_guess: they offer a word as their answer, also as a question ("could it be PLANET?"). word:
 exactly as typed. Not when they doubt a word, ask what it means or mention it in passing.
-progress: they ask how they are doing, or what they find hard.
-talk: all else: an idea of their own ("is 'broken' the indicator?"), a question, a remark."""
+progress: they ask how they have been doing over all their clues, or what they find hard.
+talk: all else: an idea of their own, also as a question ("is 'broken' the indicator?", "could it be
+a reversal?"), being stuck, a question, a remark."""
 Outcome = Literal["right", "fits but unproven", "wrong", "wrong length", "untested"]
 PROGRESS_NOTE = """\
 They asked how they are doing. Tell them in a sentence or two, from these counts of clues they

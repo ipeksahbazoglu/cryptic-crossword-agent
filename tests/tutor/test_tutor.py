@@ -1089,6 +1089,8 @@ def test_a_part_the_clue_does_not_have_is_not_shown(page: Page) -> None:
     assert page.state["highlights"] == {} and page.session.hints == []
     assert "has no indicator to show" in page.prompt()
     assert "indicator" not in offered(page, "part")
+    reading = next(r for r in page.llm.requests if r["json_schema"])
+    assert "parts it has now: definition, technique, letter, reveal." in str(reading["messages"])
 
     unsolved(page).replies(want("show_part", part="definition"), say("I'm not sure.")).say("def?")
     assert page.state["highlights"] == {} and page.session.hints == []

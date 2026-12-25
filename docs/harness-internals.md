@@ -17,8 +17,8 @@ A worksheet is a full explanation of a clue, with every word given a job:
 ```python
 class Worksheet(BaseModel):
     answer: str
-    definitions: list[WorksheetDefinition]   # text + position: "start" | "end" | "whole"
-    wordplay: list[WorksheetStep]            # mechanism, indicator, fodder, produces, explanation
+    definitions: list[WorksheetDefinition]  # text + position: "start" | "end" | "whole"
+    wordplay: list[WorksheetStep]  # mechanism, indicator, fodder, produces, explanation
     link_words: list[str]
     confidence: Literal["confirmed", "pencilled", "unsure"]
     alternatives: list[str]
@@ -50,8 +50,9 @@ Three design points:
 ```python
 class Check(BaseModel):
     name: str
-    passed: bool | None      # True, False, or None = "code can't tell"
+    passed: bool | None  # True, False, or None = "code can't tell"
     detail: str
+
 
 class Verdict(BaseModel):
     answer: str
@@ -162,12 +163,12 @@ Here is the function with the bookkeeping removed:
 ```python
 found = run_fast_pass(...)
 
-by_code = solve_by_code(found, ...)                       # tier 0
+by_code = solve_by_code(found, ...)  # tier 0
 if by_code is not None:
     return result(...)
 
 sheet1 = None
-if any(c.wordplay for c in found.candidates):             # tier 1
+if any(c.wordplay for c in found.candidates):  # tier 1
     sheet1 = self._quick_worksheet(...)
 if sheet1 is not None:
     verdict1 = self._verified(sheet1, ...)
@@ -175,7 +176,7 @@ if sheet1 is not None:
         return result(...)
     earlier = "A quick first attempt answered X, but it could not be confirmed (reasons)..."
 
-sheet2 = self._agent_worksheet(..., earlier, ...)         # tier 2
+sheet2 = self._agent_worksheet(..., earlier, ...)  # tier 2
 if sheet2 is None:
     return SolveResult(..., error="the model could not produce a valid worksheet")
 return result(sheet2, self._verified(sheet2, ...))
@@ -206,8 +207,9 @@ The solver and tutor know only this interface:
 
 ```python
 class LLMClient(Protocol):
-    def complete(self, messages, *, tools=None, json_schema=None,
-                 max_tokens=4096, effort=None) -> Completion: ...
+    def complete(
+        self, messages, *, tools=None, json_schema=None, max_tokens=4096, effort=None
+    ) -> Completion: ...
 ```
 
 A `Protocol` means anything with a matching `complete` method counts, without inheriting. `GroqClient` is the real one. `ScriptedLLM` returns prepared replies and records each request, which is how tests run with no network.
@@ -472,10 +474,10 @@ The solver answers one question and ends. The tutor holds a conversation, so it 
 
 ```python
 messages = [
-    {"role": "system", "content": system},        # who it is, the clue, the parse, what is secret
-    *session.history[-8:],                        # recent chat, 800 characters per message
-    {"role": "user", "content": said},            # your message
-    {"role": "system", "content": instruction},   # what to do with it
+    {"role": "system", "content": system},  # who it is, the clue, the parse, what is secret
+    *session.history[-8:],  # recent chat, 800 characters per message
+    {"role": "user", "content": said},  # your message
+    {"role": "system", "content": instruction},  # what to do with it
 ]
 ```
 
