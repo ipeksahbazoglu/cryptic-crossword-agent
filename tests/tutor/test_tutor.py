@@ -18,6 +18,7 @@ from cryptic_agent.llm.client import (
     InvalidToolCallError,
     LLMError,
     RateLimitedError,
+    RequestTooLargeError,
     ScriptedLLM,
     ToolCall,
     Usage,
@@ -673,6 +674,13 @@ def test_tool_rounds_are_capped(page: Page) -> None:
     assert page.llm.requests[-1]["tools"] is None
     assert sum(bool(r["tools"]) for r in page.llm.requests) == 8
     assert "at most 8 rounds" in page.prompt()
+
+
+def test_a_request_that_grew_too_large_ends_the_lookups(page: Page) -> None:
+    page.practice().replies(call("synonyms", phrase="crime"), RequestTooLargeError("413"))
+    page.replies(say("Enough.")).say("could it be crime?")
+    assert page.last == {"kind": "tutor", "text": "Enough.", "tentative": False}
+    assert page.llm.requests[-1]["tools"] is None
 
 
 def tool_results(page: Page) -> list[dict[str, Any]]:

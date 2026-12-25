@@ -36,7 +36,13 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from cryptic_agent.agent.charade import LINK_WORDS
-from cryptic_agent.agent.solver import MAX_RESULT_CHARS, REPEATED_CALL_NOTE, Solver, Step
+from cryptic_agent.agent.solver import (
+    MAX_RESULT_CHARS,
+    REPEATED_CALL_NOTE,
+    Solver,
+    Step,
+    shorten_results,
+)
 from cryptic_agent.agent.tools import Tool, Toolbox
 from cryptic_agent.agent.verify import Verdict, verify
 from cryptic_agent.agent.worksheet import MECHANISMS, WORKSHEET_SCHEMA, Worksheet
@@ -49,6 +55,7 @@ from cryptic_agent.llm.client import (
     LLMError,
     Message,
     RateLimitedError,
+    RequestTooLargeError,
     StructuredOutputError,
 )
 from cryptic_agent.mcp_server import ENUMERATION
@@ -986,6 +993,10 @@ class Tutor:
             except InvalidToolCallError:
                 messages.append({"role": "user", "content": "Use only the tools provided."})
                 continue
+            except RequestTooLargeError as exc:  # over the per-minute limit: waiting won't help
+                logger.warning("too large, so asking for a reply without tools: %s", exc)
+                shorten_results(messages)
+                break
             if not reply.tool_calls:
                 return _plain(reply.content)
             messages.append(reply.as_message())

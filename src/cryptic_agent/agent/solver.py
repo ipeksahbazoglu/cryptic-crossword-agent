@@ -168,7 +168,7 @@ def clue_prompt(clue: str, enumeration: str, pattern: str | None) -> str:
     return prompt
 
 
-def _shorten_results(messages: list[Message]) -> bool:
+def shorten_results(messages: list[Message]) -> bool:
     """Cut every tool result but the last round's, in place. False if none was left to cut."""
     rounds = [i for i, m in enumerate(messages) if m["role"] == "assistant"]
     shortened = False
@@ -350,7 +350,7 @@ class Solver:
             except RequestTooLargeError as exc:
                 logger.warning("worksheet attempt %d is too large: %s", attempt, exc)
                 self._rejected(f"{label} ({effort} effort)", steps)
-                if not _shorten_results(messages):
+                if not shorten_results(messages):
                     too_large = max_tokens
                 continue
             except (StructuredOutputError, InvalidToolCallError) as exc:
@@ -420,7 +420,7 @@ class Solver:
             except RequestTooLargeError as exc:
                 logger.warning("round %d is too large, so asking to finish: %s", round_number, exc)
                 self._rejected(f"tier 2: round {round_number}", steps)
-                _shorten_results(messages)
+                shorten_results(messages)
                 messages.append({"role": "user", "content": "Stop using tools now."})
                 break
             self._count(reply, f"tier 2: round {round_number}", steps, tally)
