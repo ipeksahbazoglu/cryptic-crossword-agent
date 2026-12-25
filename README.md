@@ -89,18 +89,23 @@ the data, the agent solving clues step by step, and where the tokens go.
 uv run cryptic-agent chat        # then open http://127.0.0.1:8000  (--port to change it)
 ```
 
-A chat in your browser that helps you solve a clue instead of solving it for you. Take a
-practice clue, or type your own. When the explanation is known, you choose what to be told:
-the definition, the indicator, the fodder, a letter, and so on, and the words light up in the
-clue. When it isn't, the tutor says so and offers its thoughts. You can type a guess, a
-question or a theory at any time.
+A chat in your browser that helps you solve clues instead of solving them for you. Ask for a
+practice clue ("another one", "give me a container"), or type your own in one message, with its
+length and any letters you have: *Senator arranged crime, 7 letters, starts with T*. The clue
+sits above the chat and follows it: letters you mention and parts you ask about show up there.
+When the explanation is known, you choose what to be told: the definition, the indicator, the
+fodder, a letter, and so on, by tapping a suggestion or just asking, and the words light up in
+the clue. When it isn't, the tutor says so and offers its thoughts. You can type a guess, a
+question or a theory at any time. The Reveal button shows the answer at once; if you type that
+you want it, the tutor checks first. To go back to a clue you left, type it in again.
 
 The AI model does the reasoning and the talking, and calls the same tools as the solver to
 test ideas. Code checks each reply for the answer before you see it, so it isn't given away
-early. It needs the lexicon and a Groq key; a reply costs roughly 700 to 8,000 tokens.
+early. It needs the lexicon and a Groq key; a typed message costs very
+roughly 1,000 to 9,000 tokens, more if a clue of yours has to be solved by the model.
 
-With the database set up, chats are saved: reloading the page or restarting the server carries
-on where you were, practice offers clues you haven't played (ones you didn't solve return after
+With the database set up, chats are saved: reloading the page or restarting the server brings
+back the whole chat, practice offers clues you haven't played (ones you didn't solve return after
 two weeks), and "Your progress" counts which kinds of wordplay needed help. Only opening a clue
 doesn't count as playing it, and the clue you're on isn't counted yet. Messages are deleted
 3 months after a clue was last used (`cryptic-agent db prune`, also run when the chat starts);

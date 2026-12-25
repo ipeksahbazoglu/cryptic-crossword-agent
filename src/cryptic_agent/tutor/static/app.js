@@ -3,8 +3,7 @@
 
 const $ = (id) => document.getElementById(id);
 const PARTS = { definition: "Definition", indicator: "Indicator", fodder: "Fodder" };
-const SEEN = "seen-practice-clues"; // for this browser tab only
-const OPEN = "open-session"; // to carry on after a reload, when chats are saved
+const OPEN = "open-session"; // the chat to carry on after a reload, when chats are saved
 const TECHNIQUES = {
   anagram: "Anagrams",
   charade: "Charades",
@@ -21,7 +20,8 @@ const TECHNIQUES = {
 const POLL_MS = 800;
 const SLOW_MS = 20000;
 
-let state = null; // what the server last said about the current clue
+let state = null; // what the server last said about this chat and its clue
+let drawn = ""; // the clue in the display
 let busy = false;
 
 async function api(path, body) {
@@ -40,6 +40,7 @@ async function api(path, body) {
     const known = typeof data.detail === "string";
     const error = new Error(known ? data.detail : "Something went wrong. Please try that again.");
     error.status = response.status;
+    error.state = data.state; // sent when this page was showing an old clue
     throw error;
   }
   return data;
@@ -72,60 +73,77 @@ function scrollToEnd() {
   scrollTo({ top: document.body.scrollHeight, behavior: calm ? "auto" : "smooth" });
 }
 
-function drawClue() {
+function drawDisplay() {
+  const { clue } = state;
+  if (JSON.stringify(clue) === drawn) return; // don't read an unchanged clue out again
+  drawn = JSON.stringify(clue);
+  $("empty").hidden = Boolean(clue);
+  $("open-clue").hidden = !clue;
+  const [name, status] = !clue ? ["empty", ""]
+    : clue.finished && clue.known ? ["solved", "Finished: this is the full parse."]
+    : clue.finished ? ["guessed", "My best guess. I can't prove it."]
+    : clue.known ? ["known", "I know how this one works."]
+    : clue.started ? ["unproven", "Not proven: I only have thoughts on this one."]
+    : ["unsolved", "I haven't worked this one out yet."];
+  $("display").dataset.state = name;
+  $("status").textContent = status;
+  if (clue) {
+    drawClue(clue);
+    drawCells(clue);
+  }
+}
+
+function drawClue({ words, enumeration, highlights, known }) {
   const partOf = {};
-  for (const [part, words] of Object.entries(state.highlights)) {
-    for (const i of words) partOf[i] = part;
+  for (const [part, places] of Object.entries(highlights)) {
+    for (const i of places) partOf[i] = part;
   }
   // Neighbouring words with the same part share one highlight.
-  const clue = $("clue");
-  clue.replaceChildren();
+  const line = $("clue");
+  line.replaceChildren();
   let run = null;
-  state.words.forEach((word, i) => {
+  words.forEach((word, i) => {
     if (run && partOf[i] === partOf[i - 1]) {
       run.textContent += ` ${word}`;
       return;
     }
-    if (i) clue.append(" ");
+    if (i) line.append(" ");
     run = element("span", partOf[i] ? `word ${partOf[i]}` : "", word);
-    clue.append(run);
+    line.append(run);
   });
-  clue.append(" ", element("span", "length", `(${state.enumeration})`));
+  line.append(" ", element("span", "length", `(${enumeration})`));
 
   $("legend").replaceChildren(
-    ...Object.entries(state.highlights)
-      .filter(([, words]) => words.length)
-      .map(([part, words]) => {
+    ...Object.entries(highlights)
+      .filter(([, places]) => places.length)
+      .map(([part, places]) => {
         const item = element("li");
-        const label = state.known ? PARTS[part] : `${PARTS[part]}, perhaps`;
-        const text = words.map((i) => state.words[i]).join(" ");
-        item.append(element("span", part, label), ` ${text}`);
+        const label = known ? PARTS[part] : `${PARTS[part]}, perhaps`;
+        item.append(element("span", part, label), ` ${places.map((i) => words[i]).join(" ")}`);
         return item;
       }),
   );
 }
 
-function drawBoxes() {
-  const typed = [...$("boxes").children].map((box) => box.value);
+function drawCells({ cells, lengths }) {
   const starts = new Set();
-  state.lengths.reduce((at, length) => (starts.add(at), at + length), 0);
-  $("boxes").replaceChildren(
-    ...state.cells.map((letter, i) => {
-      const box = element("input", starts.has(i) ? "word-start" : "");
-      box.value = letter || typed[i] || "";
-      box.readOnly = Boolean(letter);
-      box.setAttribute("aria-label", `Letter ${i + 1} of ${state.cells.length}`);
-      box.autocapitalize = "characters";
-      box.spellcheck = false;
-      return box;
+  lengths.reduce((at, length) => (starts.add(at), at + length), 0);
+  $("cells").setAttribute(
+    "aria-label",
+    `Answer, ${cells.length} letters: ${cells.map((letter) => letter || "blank").join(", ")}`,
+  );
+  $("cells").replaceChildren(
+    ...cells.map((letter, i) => {
+      const cell = element("span", "cell", letter);
+      cell.classList.toggle("filled", Boolean(letter));
+      cell.classList.toggle("word-start", starts.has(i));
+      return cell;
     }),
   );
-  $("check").hidden = state.finished;
 }
 
 function draw() {
-  drawClue();
-  drawBoxes();
+  drawDisplay();
   $("options").replaceChildren(
     ...state.options.map(({ id, label }) => {
       const button = element("button", "", label);
@@ -139,9 +157,10 @@ function draw() {
 
 function setBusy(on) {
   busy = on;
-  for (const button of document.querySelectorAll("#session button, .masthead button")) {
+  for (const button of document.querySelectorAll("#tutor button, .masthead button")) {
     button.disabled = on;
   }
+  $("options").hidden = on;
   $("progress").hidden = !on;
 }
 
@@ -150,7 +169,7 @@ function setBusy(on) {
 async function watchProgress(id) {
   const began = Date.now();
   while (busy) {
-    const { progress } = await api(`/api/sessions/${id}/progress`).catch(() => ({}));
+    const { progress } = await api(`/api/conversations/${id}/progress`).catch(() => ({}));
     if (progress && busy) {
       const slow = Date.now() - began > SLOW_MS;
       const text = slow ? `${progress} (the free AI service can make me wait a minute)` : progress;
@@ -163,32 +182,39 @@ async function watchProgress(id) {
 async function turn(action, text = "", shown = text) {
   if (busy) return false;
   const focused = document.activeElement;
-  const solving = action === "start" && !state.known;
-  $("progress").textContent = solving ? "solving…" : "thinking…";
+  $("progress").textContent = "thinking…";
   setBusy(true);
   if (shown) addMessage({ kind: "user", text: shown });
   watchProgress(state.id);
   let done = false;
   try {
-    const reply = await api(`/api/sessions/${state.id}/turn`, { action, text });
+    const reply = await api(`/api/conversations/${state.id}/turn`, {
+      action, text, session: state.clue?.session ?? null,
+    });
     state = reply.state;
+    if (state.saved) localStorage.setItem(OPEN, state.id);
     warn(reply.warning);
     draw();
     reply.messages.forEach(addMessage);
     done = true;
   } catch (error) {
+    if (error.state) {
+      state = error.state;
+      draw();
+    }
     addMessage({ kind: "error", text: error.message });
   }
   setBusy(false);
-  // The button that had focus may be gone: don't leave keyboard users nowhere.
-  if (!focused.isConnected || focused === document.body) $("message").focus({ preventScroll: true });
+  scrollToEnd();
+  // The button they pressed was disabled, or is gone: don't leave keyboard users nowhere.
+  if ([document.body, focused].includes(document.activeElement)) {
+    $("message").focus({ preventScroll: true });
+  }
   return done;
 }
 
 function show(id) {
-  for (const view of ["welcome", "session", "stats"]) $(view).hidden = view !== id;
-  // The chat scrolls to the bottom, so there the warning sits with the pinned controls.
-  document.querySelector(id === "session" ? ".controls" : "main").prepend($("warning"));
+  for (const view of ["tutor", "stats"]) $(view).hidden = view !== id;
 }
 
 function warn(text) {
@@ -196,55 +222,31 @@ function warn(text) {
   $("warning").hidden = !text;
 }
 
-function enter(next) {
-  state = next;
-  if (state.saved !== false) localStorage.setItem(OPEN, state.id);
-  show("session");
-  $("chat").replaceChildren();
-  $("boxes").replaceChildren();
-  draw();
-}
-
-async function open(started) {
-  enter(await started);
-  $("options").replaceChildren(); // nothing to ask about until it has started
-  if (!(await turn("start"))) draw(); // the server didn't answer: show "Try again"
-}
-
-async function startPractice() {
-  if (busy) return;
-  const seen = JSON.parse(sessionStorage.getItem(SEEN) || "[]");
-  try {
-    const started = await api("/api/practice", { seen });
-    // All seen: the server starts again, and so does the list.
-    const before = seen.includes(started.practice) ? [] : seen;
-    sessionStorage.setItem(SEEN, JSON.stringify([...before, started.practice]));
-    await open(started);
-  } catch (error) {
-    showWelcome();
-    $("start-error").textContent = error.message;
-  }
-}
-
-function showWelcome() {
-  if (busy) return;
-  show("welcome");
-  $("start-error").textContent = "";
-}
-
-async function resume() {
+async function openChat() {
+  setBusy(true); // nothing may be sent until there is a chat
   const id = localStorage.getItem(OPEN);
-  if (!id) return;
-  setBusy(true); // nothing else may start while the last clue is being fetched
+  let problem = "";
   try {
-    const saved = await api(`/api/sessions/${encodeURIComponent(id)}`);
-    enter(saved.state);
-    for (const message of saved.messages) addMessage({ ...message, kind: message.from });
+    let chat = null;
+    if (id) {
+      try {
+        chat = await api(`/api/conversations/${encodeURIComponent(id)}`);
+      } catch (error) {
+        if (error.status === 404) localStorage.removeItem(OPEN);
+        else problem = error.message;
+      }
+    }
+    chat ??= await api("/api/conversations", {});
+    state = chat.state;
+    draw();
+    for (const message of chat.messages) addMessage({ ...message, kind: message.kind ?? message.from });
+    if (problem) addMessage({ kind: "error", text: problem });
+    setBusy(false);
+    scrollToEnd();
   } catch (error) {
-    if (error.status === 404) localStorage.removeItem(OPEN);
-    else $("start-error").textContent = error.message;
+    addMessage({ kind: "error", text: error.message });
+    $("progress").hidden = true; // still busy: there is nothing to talk to until a reload
   }
-  setBusy(false);
 }
 
 // --- progress ---
@@ -278,7 +280,6 @@ function technique({ technique: name, played, alone, needed, revealed, indicated
 async function showStats() {
   if (busy) return;
   show("stats");
-  $("back").hidden = !state;
   const list = $("stats-list");
   list.replaceChildren();
   $("stats-title").focus();
@@ -298,31 +299,10 @@ async function showStats() {
 
 // --- events ---
 
-$("start-practice").addEventListener("click", startPractice);
-$("new-practice").addEventListener("click", startPractice);
 $("show-stats").addEventListener("click", showStats);
-$("back").addEventListener("click", () => show("session"));
-$("new-own").addEventListener("click", () => {
-  showWelcome();
-  $("own-clue").focus();
-});
-
-$("own-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  if (busy) return;
-  const form = event.target;
-  $("start-error").textContent = "";
-  try {
-    const started = await api("/api/clue", {
-      clue: $("own-clue").value,
-      enumeration: $("own-enumeration").value,
-      pattern: $("own-pattern").value,
-    });
-    form.reset();
-    await open(started);
-  } catch (error) {
-    $("start-error").textContent = error.message;
-  }
+$("back").addEventListener("click", () => {
+  show("tutor");
+  $("message").focus();
 });
 
 $("message-form").addEventListener("submit", async (event) => {
@@ -333,45 +313,7 @@ $("message-form").addEventListener("submit", async (event) => {
   if (!(await turn("message", text))) $("message").value = text;
 });
 
-$("answer-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  if (state.finished) return;
-  const guess = [...$("boxes").children].map((box) => box.value).join("").toUpperCase();
-  if (guess) turn("guess", guess, `My answer: ${guess}`);
-});
-
-// Typing in the boxes moves along, like a crossword.
-function neighbour(box, by) {
-  let next = box;
-  do next = by > 0 ? next.nextElementSibling : next.previousElementSibling;
-  while (next && next.readOnly);
-  return next;
-}
-
-$("boxes").addEventListener("input", ({ target }) => {
-  const letters = target.value.replace(/[^a-z]/gi, "").toUpperCase();
-  target.value = "";
-  let box = target;
-  // Pasting (or a phone keyboard) can bring several letters at once.
-  for (const letter of letters) {
-    if (!box) return;
-    box.value = letter;
-    box = neighbour(box, 1);
-  }
-  if (letters && box) box.focus();
-});
-
-$("boxes").addEventListener("keydown", (event) => {
-  const back = event.key === "Backspace" && !event.target.value;
-  const by = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" || back ? -1 : 0;
-  if (!by) return;
-  event.preventDefault();
-  neighbour(event.target, by)?.focus();
-});
-
-$("boxes").addEventListener("focusin", ({ target }) => target.select());
-
 api("/api/info")
   .then(({ warning }) => warn(warning))
   .catch(() => {});
-resume();
+openChat();

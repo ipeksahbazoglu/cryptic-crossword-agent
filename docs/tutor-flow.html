@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Cryptic tutor map</title>
-<meta name="claude:search" content="A visual explainer of a cryptic crossword tutor. Step through how a chat message travels between the page, server, language model, tools and answer check, then see the planned database tables with one clue followed through them. Blue and white crossword look. Also known as an architecture diagram, sequence diagram or entity relationship diagram.">
+<meta name="claude:search" content="A visual explainer of a cryptic crossword tutor. Step through how a chat message travels between the page, server, language model, tools and answer check, follow flowcharts of the solver and the chat turn with every tool and stopping rule, then see the database tables with one clue followed through them. Blue and white crossword look. Also known as an architecture diagram, sequence diagram or entity relationship diagram.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800&display=swap">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#fff,#0d1433);--ink:light-dark(#10163a,#eef0ff);--blue:light-dark(#2447e6,#2a45c4);--soft:light-dark(#dfe5ff,#1c2860);--hot:light-dark(#d9341a,#ff8a70);--line:light-dark(#10163a,#8c9be8)}
@@ -44,6 +44,19 @@ td:first-child{font-weight:600;width:42%;padding-right:4px}.fk td{color:var(--ho
 @media(max-width:860px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.steps{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:640px){.stage,.two,.er,.cards{grid-template-columns:minmax(0,1fr)}.say{min-height:0}}
 .hb{display:grid;grid-template-columns:minmax(0,130px) minmax(0,1fr);gap:4px 16px;align-items:center;margin-bottom:12px}.hb b{font-size:17px}.hb div{background:var(--bg);border:2px solid var(--line);height:34px}.hb i{display:block;height:100%;background:var(--blue)}.hb.w i{background:var(--hot)}.hb span{grid-column:2;font-size:15px}
+.flow{display:grid;gap:0;max-width:860px}.row{display:grid;grid-template-columns:minmax(0,1.35fr) 44px minmax(0,1fr);align-items:stretch}
+.box,.out{border:2px solid var(--line);border-radius:4px;padding:12px 15px;background:var(--bg);font-size:15px;line-height:1.4}.box b,.out b{display:block;font-size:17px;line-height:1.25}
+.box.llm{background:var(--blue);color:#fff}.box.loop{border-style:dashed;border-width:3px}.out{border-color:var(--hot)}.out b{color:var(--hot)}
+.box,.out{display:flex;flex-direction:column;justify-content:center}.turns{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}.turns span{background:#fff;color:#10163a;border-radius:3px;padding:3px 8px;font-size:13px;font-weight:600}#tools td:first-child{width:54%;font-size:13.5px;overflow-wrap:normal}
+.arr{align-self:center;height:2px;background:var(--line);position:relative;margin:0 5px}.arr:after,.down:after{content:"";position:absolute;border:7px solid transparent}.arr:after{right:-3px;top:-6px;border-left-color:var(--line);border-right:0}
+.down{position:relative;margin-left:36px;border-left:2px solid var(--line);padding:9px 0 15px 16px;font-size:15px;min-height:34px}.down:after{left:-8px;bottom:0;border-top-color:var(--line);border-bottom:0}
+.dim{opacity:.28}.box,.out,.down,.arr{transition:opacity .2s}
+.pick{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}.pick button{border-color:var(--line);color:var(--ink)}.pick button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.told{min-height:3.2em;max-width:70ch;margin-bottom:18px;font-weight:600}
+.key{display:flex;flex-wrap:wrap;gap:8px 20px;margin-bottom:18px;font-size:15px}.key i{display:inline-block;width:18px;height:18px;border:2px solid var(--line);border-radius:3px;vertical-align:-4px;margin-right:7px;background:var(--bg)}.key .l{background:var(--blue)}.key .o{border-color:var(--hot)}
+.stops td{font-size:15px;border-color:#7d93f5;width:auto}.stops td:first-child{width:32%}.stops td:nth-child(2){width:25%;font-weight:800}
+@media(max-width:640px){.row{grid-template-columns:minmax(0,1fr) 22px minmax(0,.72fr)}.box,.out{padding:10px;font-size:14px}.box b,.out b{font-size:15px}.stops td{padding:8px 6px;font-size:14px}.stops td:nth-child(2){width:29%}}
+@media(prefers-reduced-motion:reduce){.box,.out,.down,.arr{transition:none}}
 </style></head><body>
 
 <section class="band blue">
@@ -67,7 +80,33 @@ td:first-child{font-weight:600;width:42%;padding-right:4px}.fk td{color:var(--ho
 </div></section>
 
 <section class="band soft">
-<h2>Six tables, all hanging off the clue</h2>
+<h2>Solving a clue: try the cheap way first</h2>
+<p class="lead">This runs when you bring your own clue. The LLM suggests an explanation, but only code can call it proven. Each step runs only if the one before didn’t prove an answer. Pick a case to see its path.</p>
+<div class="key"><span><i></i>Code</span><span><i class="l"></i>LLM</span><span><i class="o"></i>Where it stops</span></div>
+<div class="pick" id="p1"></div><p class="told" id="w1" aria-live="polite"></p><div class="flow" id="f1"></div>
+</section>
+
+<section class="band">
+<h2>One chat turn: understand, do, reply, get checked</h2>
+<p class="lead">This runs each time you type or tap. Pick a case to see its path.</p>
+<div class="pick" id="p2"></div><p class="told" id="w2" aria-live="polite"></p><div class="flow" id="f2"></div>
+<p class="note"><b>Why read the message first?</b> When hints and new clues were optional tools, the LLM skipped them: it gave a hint without telling code, or made up a clue. Now it must first say what you want, and code does it.</p>
+</section>
+
+<section class="band soft">
+<h2>The LLM picks the tool. Code runs it.</h2>
+<p class="lead">The LLM never runs anything itself. It replies with a tool’s name and inputs, code runs the tool, and the result goes back to the LLM for its next round.</p>
+<div class="cards" id="tools"></div></section>
+
+<section class="band blue">
+<h2>Everything that can make it stop</h2>
+<p class="lead">Without limits, an LLM with tools can go round forever and use up the day’s allowance.</p>
+<table class="stops"><tbody id="stops"></tbody></table>
+<p class="note">At worst, solving a clue takes 14 LLM calls (3 + 8 + 3) and one chat turn takes 13 (1 + 8 + 2 + 2). Typing your own clue takes 15: 1 to read it, then the 14. That’s not counting retries after a connection problem.</p>
+</section>
+
+<section class="band soft">
+<h2>Seven tables, most hanging off the clue</h2>
 <p class="lead">This is the database. The chat saves every session in it; blog posts aren’t fetched into it yet.</p>
 <div class="er">
 <figure><svg id="er" viewBox="0 0 400 400" role="img" aria-label="One post has many clues. A clue has parses and sessions. A parse has clue facts. A session uses one parse and has many events.">
@@ -79,8 +118,8 @@ td:first-child{font-weight:600;width:42%;padding-right:4px}.fk td{color:var(--ho
 <line x1="314" y1="268" x2="314" y2="336" marker-end="url(#a2)"/><text class="s" x="262" y="307">made of</text>
 <line x1="156" y1="243" x2="242" y2="243" marker-end="url(#a2)"/><text class="s" x="199" y="234">used by</text>
 <g id="ern"></g></svg></figure>
-<div><h3>Read it from the top</h3><p>A blog <b>post</b> explains a whole crossword, so it holds many <b>clues</b>. Each clue gets a <b>parse</b>, which is split into small searchable <b>facts</b>.</p><p style="margin-top:12px">When you play a clue, that’s a <b>session</b>. Every message, tap and guess in it is an <b>event</b>.</p><p style="margin-top:12px">Practice picks clues you haven’t played; only opening one doesn’t count. One you revealed or left can come back after two weeks; one you solved never does.</p></div></div>
-<p class="lead">Below, one made-up clue is followed through all six tables: <b>Senator arranged crime (7)</b>. Rows in red point to another table.</p>
+<div><h3>Read it from the top</h3><p>A blog <b>post</b> explains a whole crossword, so it holds many <b>clues</b>. Each clue gets a <b>parse</b>, which is split into small searchable <b>facts</b>.</p><p style="margin-top:12px">When you play a clue, that’s a <b>session</b>. Every message and tap in it is an <b>event</b>. A <b>conversation</b> (not drawn) holds the sessions of one chat, so a reload brings all of it back.</p><p style="margin-top:12px">Practice picks clues you haven’t played; only opening one doesn’t count. One you revealed or left can come back after two weeks; one you solved never does.</p></div></div>
+<p class="lead">Below, one made-up clue is followed through the tables: <b>Senator arranged crime (7)</b>. Rows in red point to another table.</p>
 <div class="cards" id="cards"></div></section>
 
 <section class="band">
@@ -114,14 +153,14 @@ const S={
 ['srv','db','The session is updated','The tap and reply are recorded for your recap.','event: option_tap, indicator']],
 'Share an idea':[
 ['you','srv','You type a theory','You can type anything at any time.','“Is it an anagram of senator?”'],
-['srv','llm','The LLM reads it','It works out what you’re claiming and how to test it.','User thinks: anagram, fodder is senator'],
+['srv','llm','The LLM reads it','First it says what you want: a hint, a guess, another clue, or just to talk, as here. Then it works out how to test your idea.','User thinks: anagram, fodder is senator'],
 ['llm','tool','It calls a tool','LLMs are bad at shuffling letters, so code does it.','find_anagrams("senator", 7)'],
 ['tool','llm','The result comes back','The LLM now reasons with real evidence. You never see this raw result.','A real word fits, and it matches the known answer.'],
 ['llm','chk','The LLM replies','Code checks that the reply doesn’t name the answer.','“Yes, that works. Now, which word is left over for the definition?”'],
 ['chk','you','You get the reply','You’re closer, and the answer is still yours to find.','“Yes, that works…”']],
 'My own clue':[
-['you','srv','You type in a new clue','Nobody has explained this one to us.','Clue, number of letters, any letters you have'],
-['srv','llm','The solver runs first','The LLM works out a possible parse.','What could the definition and wordplay be?'],
+['you','srv','You type a clue in the chat','All in one message: the clue, its length, any letters you have.','“Senator arranged crime, 7 letters, starts with T”'],
+['srv','llm','It is read, then solved','The LLM picks out the clue, length and letters, and code checks that you typed them. Then the solver works out a possible parse.','What could the definition and wordplay be?'],
 ['llm','tool','Code tests the parse','Do the letters work? Has the definition been used this way before?','verify(parse)'],
 ['tool','llm','It isn’t certain','The parse fits but isn’t proven, so the option buttons stay hidden. Had it been confirmed, they would appear here.','Result: pencilled'],
 ['llm','chk','The tutor is honest','It offers its thinking and doesn’t pretend to know.','“I’m not certain about this one. Do you want my thoughts on what each part could be?”'],
@@ -151,11 +190,70 @@ const T=[
 ['clues','One clue, from a blog or typed by you.',[['id','5001'],['post_id','812, or empty if it’s yours',1],['text','Senator arranged crime'],['enumeration','7'],['answer','TREASON, or empty'],['explanation','the blogger’s words, never shown']]],
 ['parses','One full explanation of a clue. A clue can have several tries.',[['id','9001'],['clue_id','5001',1],['worksheet','the whole parse, as JSON'],['made_by','blogger, solver or you + tutor'],['status','known, pencilled or unsure']]],
 ['clue_facts','The parse cut into small pieces, so memory can search them.',[['id','20002'],['parse_id','9001',1],['role','indicator'],['phrase','arranged'],['value','anagram'],['checked_by','blogger, code or LLM']]],
-['sessions','One go at one clue.',[['id','301'],['clue_id','5001',1],['parse_id','9001',1],['mode','practice or own clue'],['state','opened, playing, solved, revealed or left'],['hints_used','indicator, a letter'],['wrong_guesses','1'],['started_at','24 Dec, 13:05']]],
-['session_events','Everything that happened, in order. Deleted after 3 months; the session above stays.',[['id','7003'],['session_id','301',1],['seq','3'],['kind','message, tap, guess, tool or reveal'],['payload','{"option": "indicator"}'],['tokens','what the reply cost']]]];
+['sessions','One go at one clue.',[['id','301'],['conversation_id','77',1],['clue_id','5001',1],['parse_id','9001',1],['mode','practice or own clue'],['state','opened, playing, solved, revealed or left'],['hints_used','indicator, a letter'],['wrong_guesses','1'],['started_at','24 Dec, 13:05']]],
+['session_events','Everything that happened, in order. Deleted after 3 months; the session above stays.',[['id','7003'],['conversation_id','77',1],['session_id','301, or empty with no clue open',1],['seq','3'],['kind','message, tap, tool or reveal'],['payload','{"option": "indicator"}'],['tokens','what the reply cost']]]];
 $('cards').innerHTML=T.map(([n,d,r])=>`<div class="card"><h3>${n}</h3><p>${d}</p><table><tbody>${r.map(([a,b,f])=>`<tr${f?' class="fk"':''}><td>${a}</td><td>${b}</td></tr>`).join('')}</tbody></table></div>`).join('');
 $('hard').innerHTML=[['Containers',4,6],['Charades',2,6],['Hidden words',1,5],['Anagrams',1,8]].map(([n,a,b],i)=>`<div class="hb${i?'':' w'}"><b>${n}</b><div><i style="width:${a/b*100}%"></i></div><span>needed the indicator in ${a} of ${b} clues</span></div>`).join('');
 const M=[['Last week: Listen, arranged for quiet (6)',[['definition','quiet → SILENT'],['indicator','arranged → anagram',1],['fodder','listen → SILENT']]],['Today: Senator arranged crime (7)',[['definition','crime → TREASON'],['indicator','arranged → anagram',1],['fodder','senator → TREASON']]]];
 $('mem').innerHTML=M.map(([h,r])=>`<div class="card"><h3>${h}</h3><table><tbody>${r.map(([a,b,m])=>`<tr${m?' class="match"':''}><td>${a}</td><td>${b}</td></tr>`).join('')}</tbody></table></div>`).join('');
+const F={1:[
+['a','','Fast pass','Looks for likely definitions at both ends, and for anagrams, hidden words and other letter patterns.'],
+['b','','Tier 0: code alone','Does exactly one answer explain the whole clue, and does it pass every check?','Proven','No LLM used','No, or more than one'],
+['c','llm','Tier 1: one LLM call','Gets the fast pass’s findings and fills in a full explanation. Code checks it. Skipped if the fast pass found no wordplay.','Proven','1 call, usually','Not proven: the reasons are passed on'],
+['d','llm loop','Tier 2: LLM with tools','Up to 8 rounds. It ends the loop by submitting its explanation.<span class="turns"><span>LLM asks for a tool</span><span>→ code runs it</span><span>→ LLM reads the result</span><span>↻ again</span></span>',0,0,'Submitted, stopped asking, or out of rounds'],
+['e','llm','Ask for the explanation','Only if it never submitted one. Up to 3 tries.','Tier 1’s answer, or none','Nothing usable came back','Got one'],
+['f','','Final check','Code tests every step and every word.','Proven, pencilled or unsure','It stops here whatever the result']],
+2:[
+['a','','Is this simple?','A tap, or exactly the right answer, needs no LLM to understand.',0,0,'Anything else you type'],
+['r','llm','Read the message','One call says what you want: another clue, your own clue, letters, a hint, a guess, your progress, or just to talk.',0,0,'Code gets a list of what you want'],
+['g','','Code does it','Opens a clue, fills in letters, lights up words, checks a guess. Your own clue is solved here.','Fixed words, no more LLM','A new clue, or “Shall I show you the answer?”','Now it needs a reply'],
+['b','llm loop','LLM with tools','Up to 8 rounds. Used for theories, unproven guesses and “share your thoughts”. Hints and recaps skip it.<span class="turns"><span>LLM asks for a tool</span><span>→ code runs it</span><span>→ LLM reads the result</span><span>↻ again</span></span>',0,0,'Replied, or out of rounds'],
+['c','llm','Write the reply','Only if there are no words yet. Up to 2 tries.','“Please try that again”','Both came back empty','Got a reply'],
+['d','','Answer check','Does the reply give an answer away, or set out a clue the LLM made up?','You see the reply','It’s clean','It does'],
+['e','llm','Reword it','One chance, with the reason.',0,0,'Checked again'],
+['f','','Second check','Clean this time?','You see the new version, or a safe standard reply','The reply that slipped is never shown']]};
+const P={1:{
+'Code cracks it':['a b bx','Code explains the clue by itself, so it costs nothing.'],
+'One call is enough':['a b c cx','The LLM explains the clue using what code found, and code proves it.'],
+'It needs tools':['a b c d f fx','The first explanation wasn’t proven. The LLM tests ideas with tools, then submits a new one.'],
+'Out of rounds':['a b c d e f fx','After 8 rounds it is told to stop using tools and write up its best explanation.'],
+'Nothing usable':['a b c d e ex','The LLM never writes an explanation code can read. Tier 1’s answer is kept if there was one, and the tutor says it isn’t certain.']},
+2:{
+'You tap Indicator':['a g c d dx','Code lights up the words. The LLM has the full explanation already, so it needs no tools. Usually 1 call.'],
+'You ask for another clue':['a r g gx','1 call to understand you. Code picks the clue and introduces it.'],
+'You type “I give up”':['a r g gx','Code asks first, in case the LLM misread you. Say yes, or tap Reveal, and you see the answer.'],
+'You share a theory':['a r g b d dx','The LLM tests your theory with tools, then answers. Usually 3 or more calls.'],
+'It keeps using tools':['a r g b c d dx','After 8 rounds the tools are taken away and it must reply in words.'],
+'It gives the answer away':['a r g b d e f fx','Code catches the first reply. You see a clean second version, or a safe standard one.'],
+'It says nothing':['a r g b c cx','Two empty replies in a row, so you get an error and can try again.']}};
+for(const k of [1,2]){
+$('f'+k).innerHTML=F[k].map(([id,c,t,d,o,od,n],i)=>`<div class="row"><div class="box ${c}" data-i="${id}"><b>${t}</b>${d}</div>${o?`<div class="arr" data-i="${id}x"></div><div class="out" data-i="${id}x"><b>${o}</b>${od}</div>`:''}</div>${i<F[k].length-1?`<div class="down" data-i="${id}">${n||''}</div>`:''}`).join('');
+$('p'+k).innerHTML=['Show everything',...Object.keys(P[k])].map(n=>`<button data-k="${n}">${n}</button>`).join('');
+const show=n=>{const [ids,why]=P[k][n]||['','Every step and every exit.'],on=ids.split(' ');
+$('w'+k).textContent=why;
+for(const b of $('p'+k).children)b.setAttribute('aria-pressed',b.dataset.k===n);
+for(const e of $('f'+k).querySelectorAll('[data-i]')){const id=e.dataset.i,last=e.className==='down'&&on.includes(id+'x');e.classList.toggle('dim',!!ids&&(!on.includes(id)||last))}};
+$('p'+k).onclick=e=>{if(e.target.dataset.k)show(e.target.dataset.k)};show('Show everything')}
+$('tools').innerHTML=[
+['Letter work','Used by the solver and the tutor.',[['find_anagrams','real words made from these letters'],['check_hidden_word','words hidden inside a phrase'],['reverse_letters','letters backwards'],['select_letters','first, last, odd or even letters'],['check_answer','right length and a real word?']]],
+['Looking things up','Used by the solver and the tutor.',[['definition_answers','what this definition led to in past clues'],['synonyms','the thesaurus'],['abbreviations','what a word can stand for'],['indicator_types','what a word has signalled before']]],
+['Handing over to code','The LLM asks, code decides. Hints, guesses and new clues aren’t tools: the LLM reads them out of your message, and code acts on them.',[['submit_answer','solver: here is my explanation. Ends the loop'],['verify_parse','tutor: is this explanation proven?']]]
+].map(([n,d,r])=>`<div class="card"><h3>${n}</h3><p>${d}</p><table><tbody>${r.map(([a,b])=>`<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</tbody></table></div>`).join('');
+$('stops').innerHTML=[
+['Answer proven','straight away','The solver stops. No later step runs.'],
+['Solver’s tool rounds','8','Told to stop, then asked for its explanation.'],
+['Solver’s write-up','3 tries','Tier 1’s answer is kept, if there was one. A write-up in the wrong shape ends the tries early.'],
+['Reading your message','1 try','If that fails, it is treated as just talk.'],
+['Tutor’s tool rounds','8','Asked to reply in words, without tools.'],
+['Empty tutor reply','2 tries','You’re asked to try again.'],
+['Answer given away, or a made-up clue','2 versions','You get a safe standard reply.'],
+['Same tool call twice','not run again','It is told to try something else.'],
+['Long tool result','1,200 characters','Cut off there.'],
+['Long LLM output','2,500 to 6,000 tokens','Cut off there, hidden thinking included. The tutor’s limit is 2,500.'],
+['No response','60 seconds','Retried up to 5 times, then an error.'],
+['Request too large','over 8,000 tokens','Older tool results are cut, and no more tools.'],
+['Allowance per minute','8,000 tokens','It waits, then carries on.'],
+['Allowance per day','100 calls or 200,000 tokens','Stops at once and says so. Your chat is kept.']
+].map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('');
 }
 </script></body></html>

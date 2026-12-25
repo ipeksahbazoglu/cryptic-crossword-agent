@@ -1,37 +1,51 @@
-"""The tutor: sessions, and what happens in one turn of the chat.
+"""The tutor: conversations, and what happens in one turn of the chat.
 
-The model reasons and does the talking. Code decides only what it can be certain of:
-whether the parse is known (so which options to offer), whether a guess is the answer,
-which clue words to highlight, and whether a reply gives the answer away.
+A Conversation goes on from clue to clue. The open clue is its Session; those before it are
+kept, so that an answer the user never got stays secret. The model understands what the user
+wants, reasons and does the talking. Code decides only what it can be certain of: whether the
+parse is known (so which options to offer), whether a guess is the answer, which clue words to
+highlight, which clue is open, and whether a reply gives an answer away or makes up a clue.
 
-    practice()    a built-in clue, parse known
-    own_clue()    the user's clue; its "start" turn runs the Solver
-    turn()        a button, a guess or a typed message -> what to show in the chat
+    open()     a new conversation, with a greeting and no clue
+    turn()     a typed message or a suggested reply -> what to show in the chat
+
+A typed message is read first (`_read`): one small model call says what the user wants as data,
+such as another clue, a clue of their own, a hint or a guess. Code does that (`_Doing`), and
+introduces a new clue itself; anything else gets its reply from a second call. So the model never
+supplies a practice clue, and typed.py checks what the user typed before the Solver runs on it.
 
 Knows nothing about the web: web.py is a thin layer over this. A turn is slow and blocking;
-it opens its own lexicon connection, so turns of different sessions can run in different
-threads. One session takes one turn at a time (`Session.lock`).
+it opens its own lexicon connection, so turns of different conversations can run in different
+threads. One conversation takes one turn at a time (`Conversation.lock`).
 """
 
+import json
 import logging
 import re
 import threading
 import time
 import unicodedata
 import uuid
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from cryptic_agent.agent.charade import LINK_WORDS
-from cryptic_agent.agent.solver import MAX_RESULT_CHARS, Solver, Step
+from cryptic_agent.agent.solver import (
+    MAX_RESULT_CHARS,
+    REPEATED_CALL_NOTE,
+    Solver,
+    Step,
+    shorten_results,
+)
 from cryptic_agent.agent.tools import Tool, Toolbox
 from cryptic_agent.agent.verify import Verdict, verify
-from cryptic_agent.agent.worksheet import WORKSHEET_SCHEMA, Worksheet
+from cryptic_agent.agent.worksheet import MECHANISMS, WORKSHEET_SCHEMA, Worksheet
 from cryptic_agent.lexicon.store import Lexicon
 from cryptic_agent.llm.client import (
     Completion,
@@ -41,6 +55,8 @@ from cryptic_agent.llm.client import (
     LLMError,
     Message,
     RateLimitedError,
+    RequestTooLargeError,
+    StructuredOutputError,
 )
 from cryptic_agent.mcp_server import ENUMERATION
 from cryptic_agent.models import (
@@ -52,9 +68,10 @@ from cryptic_agent.tools.dictionary import Dictionary
 from cryptic_agent.tutor import prompts
 from cryptic_agent.tutor.highlight import Part, highlights
 from cryptic_agent.tutor.leaks import leaks, mentions
-from cryptic_agent.tutor.practice import practice_clues
+from cryptic_agent.tutor.practice import PracticeClue, practice_clues
 from cryptic_agent.tutor.store import (
     NOT_SAVING,
+    Chat,
     Event,
     Kind,
     MadeBy,
@@ -63,21 +80,34 @@ from cryptic_agent.tutor.store import (
     Store,
     StoreError,
 )
+from cryptic_agent.tutor.typed import (
+    InvalidInputError,
+    as_enumeration,
+    fill,
+    is_one_of,
+    outside,
+    presented_clues,
+    says_length,
+    split_length,
+)
 
 logger = logging.getLogger(__name__)
 
-MAX_ROUNDS = 4  # model calls that may use tools, per turn
+MAX_ROUNDS = 8  # model calls that may use tools, per turn
 MAX_TOKENS = 2500  # per call, hidden reasoning included
 HISTORY = 8  # chat messages the model is sent again each turn (free tier: 8,000 tokens/min)
 MAX_HISTORY_CHARS = 800  # of each of them
+READ_BACK = 4  # messages before theirs that help to understand it
 MAX_CLUE_CHARS = 200
 MAX_LETTERS = 40
-MAX_SESSIONS = 50  # the oldest is dropped after this
+MEMORY = timedelta(days=89)  # the shortest 3 months, after which chats are deleted
+MAX_LOOSE = 4  # messages kept from before the first clue
+MAX_CONVERSATIONS = 50  # the oldest is dropped after this
 
 Action = Literal[
     "start",
     "message",
-    "guess",
+    "practice",
     "thoughts",
     "best_guess",
     "definition",
@@ -92,6 +122,7 @@ Action = Literal[
 
 LABELS: dict[Action, str] = {
     "start": "Try again",
+    "practice": "Another clue",
     "thoughts": "Yes, share your thoughts",
     "best_guess": "Show your best guess",
     "definition": "Definition",
@@ -110,9 +141,12 @@ SHOWS: dict[Action, tuple[Part, ...]] = {  # what each option highlights in the 
     "technique": ("indicator",),
     "blocks": ("fodder",),
 }
+ANSWERS: tuple[Action, ...] = ("reveal", "best_guess")  # they end the clue
 HINTS: tuple[Action, ...] = (*SHOWS, "letter")  # counted while the answer isn't out
+TECHNIQUES = [m for m in MECHANISMS if m != "other"]  # what practice can be asked for
 NO_LETTERS = ("double_definition", "cryptic_definition")  # no fodder, no indicator
 
+THINKING = "thinking…"
 # Shown while the user waits. Never the letters or words being tested.
 PROGRESS = {
     "find_anagrams": "testing an anagram…",
@@ -125,14 +159,19 @@ PROGRESS = {
     "abbreviations": "looking up abbreviations…",
     "indicator_types": "weighing up an indicator…",
     "verify_parse": "checking the whole parse…",
-    "submit_guess": "checking your answer…",
 }
-THINKING = "thinking…"
 SOLVING = "solving…"
 
+GREETING = (
+    "Hello! I help with cryptic crossword clues. Ask me for a practice clue, or type one of your "
+    "own: the clue, how long the answer is and any letters you already have, all in one message."
+)
 PRACTICE_START = (
     "Here's one of mine, so I know exactly how it works. Have a go: type a guess, tell me your "
     "theory, or ask about any part below."
+)
+PRACTICE_AGAIN = (
+    "Here's another one of mine. As before: a guess, a theory, or a question about any part."
 )
 SOLVED_START = (
     "I've solved this one, and every step checks out. Type a guess, tell me your theory, or ask "
@@ -141,6 +180,11 @@ SOLVED_START = (
 UNSURE_START = (
     "I've had a go at this, but I'm not certain how it works. Do you want my thoughts on what "
     "each part could be? Or tell me yours first."
+)
+REOPENED = "Here's that clue again, as you left it. Carry on whenever you like."
+SHALL_I = "Shall I show you the answer?"
+NOT_ALL = (
+    "I haven't done everything you asked in that message, so please ask me for the rest again."
 )
 UNLOCKED = "That parse is proven: every step checks out. You can now ask about any part below."
 OUT_OF_QUOTA = (
@@ -152,23 +196,16 @@ NOTHING_LEFT = (
     "weeks after you last saw it. Meanwhile, bring me a clue of your own."
 )
 TROUBLE = "Something went wrong while I was thinking. Nothing is lost: please try that again."
+NO_CLUE_OF_MINE = (
+    "I shouldn't make up clues myself: they'd be unfair ones. I do have proper ones, though. "
+    "Just say when you'd like one."
+)
 # Whatever the answer is, one of these doesn't contain it (PART is in the first).
 FALLBACKS = (
     "I can't find a way to say that without giving the answer away. Try asking me about one "
     "part of the clue, or tell me what you've worked out so far.",
     "Sorry, my reply would have said too much. Which word looks like an instruction?",
 )
-
-YES = re.compile(r"(yes|yeah|yep|yup|sure|ok|okay|go on|please)(,? please)?[.!]*", re.I)
-GIVE_UP = re.compile(
-    r"(i give up|reveal( it| the answer)?|(just )?(tell|show|give) me the answer"
-    r"|what('s| is) (the|your) (answer|best guess))( please)?[.!?]*",
-    re.I,
-)
-
-
-class InvalidInputError(ValueError):
-    """The user asked for something that can't be done; the message is for them."""
 
 
 @dataclass(frozen=True)
@@ -183,7 +220,7 @@ class Shown:
 
 @dataclass
 class Session:
-    """One clue being worked on."""
+    """One clue in a conversation."""
 
     clue: str
     enumeration: str
@@ -198,27 +235,34 @@ class Session:
     recapped: bool = False
     given: set[int] = field(default_factory=set)  # positions of letters given as hints
     shown: set[Part] = field(default_factory=set)  # parts highlighted so far
-    said: list[str] = field(default_factory=list)  # everything the user typed
+    said: list[str] = field(default_factory=list)  # all they typed since it was opened
     replies: list[str] = field(default_factory=list)  # everything the model was heard to say
     offered: set[str] = field(default_factory=set)  # words the user gave as their answer
     tried: set[str] = field(default_factory=set)  # answers the model has tested as a full parse
     solver_answer: str = ""  # what the solver found by itself
-    last_used: float = field(default_factory=time.monotonic)
-    history: list[Message] = field(default_factory=list)
     made_by: MadeBy = "solver"  # who the parse came from
     touched: bool = False  # the user has done something, not only opened it
     revealed: bool = False  # finished because they were shown the answer
     hints: list[str] = field(default_factory=list)  # options used before the answer was out
     wrong_guesses: int = 0
     missed: set[str] = field(default_factory=set)  # wrong guesses counted this turn
-    cost: int | None = None  # tokens of this turn's reply
-    progress: str = ""
+    unexplained: int | None = None  # position of a letter whose explanation never came
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
-    lock: threading.Lock = field(default_factory=threading.Lock)
 
     @property
     def answer(self) -> str:
         return normalize_answer(self.worksheet.answer) if self.worksheet else ""
+
+    @property
+    def ruled_out(self) -> bool:
+        """An unproven answer that the letters they have don't fit. It is kept, and kept secret:
+        a letter can be corrected."""
+        return not self.known and bool(self.clashes())
+
+    def clashes(self) -> list[int]:
+        """The places, from 1, where their letters differ from our answer."""
+        pairs = zip(self.pattern or "", self.answer, strict=False)
+        return [i for i, (theirs, ours) in enumerate(pairs, 1) if theirs not in ("?", ours)]
 
     def typed(self, answer: str) -> bool:
         """Has the user typed this word themselves, for whatever reason?"""
@@ -261,13 +305,15 @@ class Session:
         ]
 
     def options(self) -> list[Action]:
-        """The buttons to show: only what this clue has, and only when it is certain."""
+        """What to suggest: only what this clue has, and only when it is certain."""
         if not self.started:
             return ["start"]
         if not self.known or not self.worksheet:
             unproven: dict[Action, bool] = {
                 "thoughts": not self.thoughts_given and not self.finished,
-                "best_guess": self.worksheet is not None and not self.finished,
+                "best_guess": self.worksheet is not None
+                and not self.finished
+                and not self.ruled_out,
                 "recap": self.finished and not self.recapped,
             }
             return [action for action, offer in unproven.items() if offer]
@@ -288,16 +334,86 @@ class Session:
         """What the page may know: never the answer before it is out."""
         found = highlights(self.clue, self.worksheet) if self.worksheet else {}
         return {
-            "id": self.id,
+            "session": self.id,
             "practice": self.practice,
             "words": self.clue.split(),
             "enumeration": self.enumeration,
             "lengths": enumeration_lengths(self.enumeration),
             "cells": self.cells(),
+            "started": self.started,
             "known": self.known,
             "finished": self.finished,
-            "options": [{"id": o, "label": LABELS[o]} for o in self.options()],
             "highlights": {part: found[part] for part in found if part in self.shown},
+        }
+
+
+@dataclass
+class Conversation:
+    """One chat, with the clue that is open and those before it."""
+
+    session: Session | None = None
+    past: list[Session] = field(default_factory=list)
+    history: list[Message] = field(default_factory=list)
+    loose: list[str] = field(default_factory=list)  # typed while no clue was open; not saved
+    since: datetime | None = None  # nothing in `history` is older than this
+    new: bool = True  # nothing of it has been saved
+    last_used: float = field(default_factory=time.monotonic)
+    cost: int | None = None  # tokens of this turn's reply
+    progress: str = ""
+    id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    @property
+    def said(self) -> list[str]:
+        """What the user typed since the last clue was opened."""
+        return self.session.said if self.session else self.loose
+
+    @property
+    def clues(self) -> list[Session]:
+        return [*self.past, self.session] if self.session else self.past
+
+    def unsolved(self) -> list[Session]:
+        """Clues they left, whose answers they still don't know and haven't typed since."""
+        out = {s.answer for s in self.clues if s.finished}
+        now = [*self.said, self.session.clue if self.session else ""]
+        public: list[str] = []  # a finished clue can be recapped, whatever its parse contains
+        if self.session and self.session.finished and self.session.worksheet:
+            steps = self.session.worksheet.wordplay
+            public = [self.session.answer, *(t for s in steps for t in (s.fodder, s.produces))]
+        return [
+            s
+            for s in self.past
+            if not s.finished
+            and s.answer not in out
+            and not (s.answer and any(mentions(s.answer, text) for text in now))
+            and not any(s.gives_away(text) for text in public)
+        ]
+
+    def gives_away(self, text: str) -> bool:
+        """Would this reply tell an answer, of this clue or one they left?"""
+        open_clue = [self.session] if self.session else []
+        return any(s.gives_away(text) for s in [*open_clue, *self.unsolved()])
+
+    def options(self) -> list[Action]:
+        """The replies to suggest under the latest message."""
+        offered = self.session.options() if self.session else []
+        if self.session is None or self.session.finished:
+            offered = ["practice", *offered]
+        if self.asked_to_show():  # the button that answers the question comes first
+            offered.sort(key=lambda o: o not in ANSWERS)
+        return offered
+
+    def asked_to_show(self) -> bool:
+        """Was the tutor's last message the question whether to show the answer?"""
+        return bool(self.history) and self.history[-1].get("content") == SHALL_I
+
+    def state(self) -> dict[str, Any]:
+        """What the page may know: the clue for the display, and the suggested replies."""
+        labels = LABELS if self.session else LABELS | {"practice": "Give me a practice clue"}
+        return {
+            "id": self.id,
+            "clue": self.session.state() if self.session else None,
+            "options": [{"id": o, "label": labels[o]} for o in self.options()],
         }
 
 
@@ -324,12 +440,19 @@ class Snapshot(BaseModel):
     offered: set[str]
     tried: set[str]
     solver_answer: str
-    history: list[Message]
     made_by: MadeBy
     touched: bool
     revealed: bool
     hints: list[str]
     wrong_guesses: int
+
+
+class ConversationSnapshot(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    history: list[Message]
+    since: datetime | None = None
+    open: str | None = None  # the open clue's session: not the newest, when one was reopened
 
 
 def _record(session: Session) -> Record:
@@ -364,27 +487,105 @@ class Tutor:
     dictionary: Dictionary
     lexicon_path: Path | None = None  # None: the default one
     exclude_urls: Collection[str] = ()  # hides puzzles from every lookup, for evaluation
-    sessions: dict[str, Session] = field(default_factory=dict)
+    conversations: dict[str, Conversation] = field(default_factory=dict)
     adding: threading.Lock = field(default_factory=threading.Lock)
-    store: Store | None = None  # None: sessions live in memory only
+    store: Store | None = None  # None: conversations live in memory only
     warning: str = ""  # why nothing is being saved, for the page
 
-    # --- starting a clue ---
+    # --- conversations ---
 
-    def practice(self, seen: Collection[int] = ()) -> Session:
-        """With a database, the clue it picks (InvalidInputError: none left for now).
-        Without, the first built-in clue not in `seen`, or else the first one; never one
-        solved since the server started."""
+    def open(self) -> tuple[Conversation, list[Shown]]:
+        """A new conversation and its greeting. Saved from its first turn on."""
+        chat = Conversation(history=[{"role": "assistant", "content": GREETING}])
+        return self._add(chat), [Shown("tutor", GREETING)]
+
+    def find(self, chat_id: str) -> Conversation | None:
+        """An open conversation, or a saved one brought back. StoreError: can't look."""
+        chat = self.conversations.get(chat_id)
+        if not self.store:
+            return chat
+        if chat:
+            if not chat.lock.locked() and self.store.pruned(chat_id):
+                self.conversations.pop(chat_id, None)
+                return None
+            return chat
+        saved = self.store.load(chat_id)
+        if saved is None:
+            return None
+        try:
+            kept = ConversationSnapshot.model_validate(saved.snapshot)
+        except ValidationError as exc:  # saved by another version of the tutor
+            logger.warning("can't restore conversation %s: %s", chat_id, exc)
+            return None
+        chat = Conversation(id=chat_id, new=False, history=kept.history, since=kept.since)
+        last = kept.open or (saved.sessions[-1][0] if saved.sessions else None)
+        for session_id, snapshot in saved.sessions:
+            try:
+                fields = dict(Snapshot.model_validate(snapshot))
+            except ValidationError as exc:  # another version's, or its chat was pruned
+                logger.warning("can't restore session %s: %s", session_id, exc)
+                continue
+            session = Session(id=session_id, **fields)
+            if session_id == last:
+                chat.session = session
+            else:
+                chat.past.append(session)
+        if chat.session is None:
+            chat.loose = [str(m["content"]) for m in chat.history if m["role"] == "user"]
+        return self._add(chat)
+
+    def saving_warning(self) -> str:
+        """What the page should say about saving; "" when all is well."""
+        return NOT_SAVING if self.store and self.store.failed else self.warning
+
+    def _add(self, chat: Conversation) -> Conversation:
+        with self.adding:
+            while len(self.conversations) >= MAX_CONVERSATIONS:
+                idle = [c for c in self.conversations.values() if not c.lock.locked()]
+                if not idle:
+                    break
+                self.conversations.pop(min(idle, key=lambda c: c.last_used).id, None)
+            return self.conversations.setdefault(chat.id, chat)  # two loads: one wins
+
+    def _save(self, chat: Conversation, events: list[Event]) -> None:
+        if self.store:
+            now = self.store.now()
+            if chat.since is None or chat.since < now - MEMORY:
+                if chat.since:  # what was said that long ago is forgotten, clue or no clue
+                    chat.history.clear()
+                    chat.loose.clear()
+                chat.since = now
+            if chat.new:
+                events = [_told(Shown("tutor", GREETING)), *events]
+                chat.new = False
+            self.store.save(_chat(chat), _record(chat.session) if chat.session else None, events)
+
+    # --- changing the clue ---
+
+    def practice(
+        self, chat: Conversation, technique: str | None = None, *, typed: bool = False
+    ) -> Session:
+        """Open the next practice clue. InvalidInputError: none left for now.
+        With a database, the clue it picks. Without, the first built-in one that is new to
+        this conversation, or else the first one; never one solved since the server started."""
+        nothing = NOTHING_LEFT
+        if technique:
+            nothing = (
+                f"there is no practice clue of this kind ({technique}) left for now. There may be "
+                "one of another kind."
+            )
+        now = chat.session.clue if chat.session else ""
         clues = practice_clues()
         if self.store:
             try:
-                pick = self.store.next_practice()
+                pick = self.store.next_practice(technique, now)
             except StoreError as exc:
                 logger.warning("couldn't choose from the database: %s", exc)
             else:
                 if pick is None:
-                    raise InvalidInputError(NOTHING_LEFT)
-                return self._new(
+                    raise InvalidInputError(nothing)
+                return self._open(
+                    chat,
                     Session(
                         pick.clue,
                         pick.enumeration,
@@ -393,118 +594,131 @@ class Tutor:
                         ),
                         worksheet=pick.worksheet,
                         known=True,
+                        started=True,
                         made_by=pick.made_by,
-                    )
+                    ),
+                    typed=typed,
                 )
-        solved = {s.clue for s in list(self.sessions.values()) if s.finished and not s.revealed}
-        unsolved = [i for i, c in enumerate(clues) if c.clue not in solved]
-        if not unsolved:
-            raise InvalidInputError(NOTHING_LEFT)
-        number = next((i for i in unsolved if i not in seen), unsolved[0])
-        chosen = clues[number]
-        return self._new(
-            Session(
-                chosen.clue,
-                chosen.enumeration,
-                practice=number,
-                worksheet=chosen.worksheet,
-                known=True,
-                made_by="builtin",
-            )
-        )
+        chats = list(self.conversations.values())
+        solved = {s.clue for c in chats for s in c.clues if s.finished and not s.revealed}
+        seen = {s.clue for s in chat.clues}
+        left = [
+            i
+            for i, c in enumerate(clues)
+            if c.clue not in {*solved, now}
+            and (not technique or technique in {s.mechanism for s in c.worksheet.wordplay})
+        ]
+        if not left:
+            raise InvalidInputError(nothing)
+        number = next((i for i in left if clues[i].clue not in seen), left[0])
+        return self._open(chat, _practising(number, clues[number]), typed=typed)
 
-    def own_clue(self, clue: str, enumeration: str, pattern: str = "") -> Session:
-        """The user's clue, not yet solved. InvalidInputError says what is wrong with it."""
-        clue, enumeration = " ".join(clue.split()), enumeration.strip()
-        if pasted := re.search(r"\s*\(([\d\s,\-–]+)\)$", clue):  # "Senator arranged crime (7)"
-            clue, enumeration = clue[: pasted.start()], enumeration or pasted[1]
+    def own_clue(
+        self,
+        chat: Conversation,
+        clue: str,
+        enumeration: str,
+        pattern: str = "",
+        letters: Sequence[tuple[int, str]] = (),
+    ) -> Session:
+        """Open a clue the user typed, not solved yet, or go back to it if they left it earlier.
+        InvalidInputError says what is missing or wrong with it. All of it must be in what they
+        typed, however they put it."""
+        clue, pasted = split_length(clue)  # "Senator arranged crime (7)"
+        enumeration = as_enumeration(enumeration) or pasted
         if not re.search(r"[A-Za-z]", clue) or len(clue) > MAX_CLUE_CHARS:
-            raise InvalidInputError(f"Please type a clue of up to {MAX_CLUE_CHARS} characters.")
+            raise InvalidInputError(f"the clue is missing, or over {MAX_CLUE_CHARS} characters.")
+        rest = [outside(clue, text) for text in chat.said]
+        typed_in = [i for i, text in enumerate(rest) if text is not None]
+        again = chat.session is not None and outside(clue, chat.session.clue) is not None
+        if not typed_in and not again:
+            raise InvalidInputError(
+                "the clue's words weren't found in what they typed. They need to type it again."
+            )
+        # A clue may come first and its length later, when asked for.
+        since = typed_in[-1] if typed_in else 0
+        others = [
+            text if other is None else other
+            for text, other in zip(chat.said[since:], rest[since:], strict=True)
+        ]
+        # The length and letters may also have come just before it.
+        before = chat.said[since - 1 : since] if typed_in and since else []
+        text = "\n".join([*before, *others])
+        earlier = self._earlier(chat, clue, enumeration)
+        if earlier:
+            blank = "?" * len(earlier.cells())
+            known = fill(earlier.pattern or blank, pattern, letters, text)
+            earlier.pattern = known if known.strip("?") else None
+            earlier.said += others
+            return self._open(chat, earlier, typed=True)
+        if not enumeration:
+            raise InvalidInputError("they haven't said how long the answer is.")
         if not re.match(ENUMERATION, enumeration, re.ASCII):
-            raise InvalidInputError("The length should look like 7, or 3,4 for two words.")
+            raise InvalidInputError("the length should look like 7, or 3,4 for two words.")
         enumeration = re.sub(r"[()\s]", "", enumeration)
         lengths = enumeration_lengths(enumeration)
-        total = sum(lengths)
-        if min(lengths) < 1 or total > MAX_LETTERS:
-            raise InvalidInputError(f"The answer should have between 1 and {MAX_LETTERS} letters.")
-        slots = re.sub(r"[_.]", "?", re.sub(r"[\s,\-]", "", pattern)).upper()
-        if slots and not (re.fullmatch(r"[A-Z?]+", slots) and len(slots) == total):
-            raise InvalidInputError(
-                f"The known letters should fill {total} places, with ? for a gap."
-            )
-        return self._new(Session(clue, enumeration, slots or None))
+        if min(lengths) < 1 or sum(lengths) > MAX_LETTERS:
+            raise InvalidInputError(f"the answer should have between 1 and {MAX_LETTERS} letters.")
+        if not says_length(enumeration, pattern, text):
+            raise InvalidInputError("they haven't said how long the answer is.")
+        known = fill("?" * sum(lengths), pattern, letters, text)
+        return self._open(
+            chat,
+            Session(clue, enumeration, known if known.strip("?") else None, said=others),
+            typed=True,
+        )
 
-    def find(self, session_id: str) -> Session | None:
-        """An open session, or a saved one brought back. StoreError: can't look."""
-        session = self.sessions.get(session_id)
-        if not self.store:
-            return session
-        if session:
-            if not session.lock.locked() and self.store.pruned(session_id):
-                self.sessions.pop(session_id, None)
-                return None
-            return session
-        saved = self.store.load(session_id)
-        if saved is None:
-            return None
-        try:
-            snapshot = Snapshot.model_validate(saved)
-        except ValidationError as exc:  # saved by another version of the tutor
-            logger.warning("can't restore session %s: %s", session_id, exc)
-            return None
-        return self._add(Session(id=session_id, **dict(snapshot)))
+    def _earlier(self, chat: Conversation, clue: str, enumeration: str) -> Session | None:
+        """This clue as they left it, or as one of the built-in practice clues."""
 
-    def saving_warning(self) -> str:
-        """What the page should say about saving; "" when all is well."""
-        return NOT_SAVING if self.store and self.store.failed else self.warning
+        def same(text: str, length: str) -> bool:
+            return normalize_phrase(text) == normalize_phrase(clue) and enumeration in ("", length)
 
-    def _new(self, session: Session) -> Session:
-        self._add(session)
+        left = [s for s in chat.past if same(s.clue, s.enumeration)]
+        if left:
+            return left[-1]
+        clues = enumerate(practice_clues())
+        return next((_practising(i, c) for i, c in clues if same(c.clue, c.enumeration)), None)
+
+    def _open(self, chat: Conversation, session: Session, *, typed: bool = False) -> Session:
+        """Put this clue in place of the open one, which is left as it is. typed: the user's
+        latest message asked for it."""
+        if chat.session:
+            if typed:  # these words were not about the clue they left
+                chat.session.said.pop()
+            self._save(chat, [])
+            chat.past.append(chat.session)
+        chat.past = [s for s in chat.past if s is not session]
+        chat.session = session
+        chat.loose.clear()
         if self.store:
-            self.store.start(_record(session))
+            self.store.start(_chat(chat), _record(session))
         return session
-
-    def _add(self, session: Session) -> Session:
-        with self.adding:
-            while len(self.sessions) >= MAX_SESSIONS:
-                idle = [s for s in self.sessions.values() if not s.lock.locked()]
-                if not idle:
-                    break
-                self.sessions.pop(min(idle, key=lambda s: s.last_used).id, None)
-            return self.sessions.setdefault(session.id, session)  # two loads: one wins
 
     # --- one turn ---
 
-    def turn(self, session: Session, action: Action, text: str = "") -> list[Shown]:
+    def turn(self, chat: Conversation, action: Action, text: str = "") -> list[Shown]:
         """Do what the user asked and return the messages to show. The caller holds
-        `session.lock`. InvalidInputError: that action isn't available now."""
+        `chat.lock`. InvalidInputError: that action isn't available now."""
         text = text.strip()
-        session.last_used = time.monotonic()
-        session.cost = None
-        session.missed.clear()
-        typed = text
         if action == "message":
-            action, text = _understand(session, text)
-        if action in ("message", "guess"):
-            if not session.started:
-                raise InvalidInputError("I haven't looked at this clue yet.")
             if not text:
                 raise InvalidInputError("Please type something first.")
-            if action == "guess" and session.finished:
-                raise InvalidInputError("This clue is finished. Try another one.")
-        elif action not in session.options():
-            raise InvalidInputError("That isn't available for this clue right now.")
+        elif action not in chat.options():
+            raise InvalidInputError("That isn't available right now.")
 
-        session.touched = session.touched or action != "start"
-        if self.store:
-            self.store.save(_record(session), _asked(action, text, typed))
+        chat.last_used = time.monotonic()
+        chat.cost = None
+        session = chat.session
+        was_known = session is not None and session.known
+        if session:
+            session.missed.clear()
+        self._save(chat, [_asked(chat, action, text)])
         messages: list[Shown] = []
-        was_known = session.known
-        session.progress = SOLVING if action == "start" else THINKING
+        chat.progress = SOLVING if action == "start" else THINKING
         try:
             with closing(Lexicon(self.lexicon_path)) as lexicon:
-                toolbox = Toolbox(self.dictionary, lexicon, self.exclude_urls)
-                self._act(session, action, text, toolbox, messages)
+                self._act(chat, action, text, lexicon, messages)
         except RateLimitedError as exc:
             logger.warning("out of quota: %s", exc)
             messages.append(Shown("error", OUT_OF_QUOTA))
@@ -512,94 +726,159 @@ class Tutor:
             logger.warning("the model failed: %s", exc)
             messages.append(Shown("error", TROUBLE))
         finally:
-            session.progress = ""
-        if session.known and not was_known and action != "start":
+            chat.progress = ""
+        proven = session is not None and session.known and not was_known
+        if session and session is chat.session and proven and action != "start":
             messages.append(Shown("notice", UNLOCKED))
             if session.answer in session.offered:
                 session.finish()
-        if self.store:
-            replies = [
-                Event(
-                    "message",
-                    {"from": m.kind, "text": m.text, "tentative": m.tentative},
-                    session.cost if m.kind == "tutor" else None,
-                )
-                for m in messages
-            ]
-            self.store.save(_record(session), replies)
+        self._save(chat, [_told(m, chat.cost) for m in messages])
         return messages
 
     def _act(
-        self, session: Session, action: Action, text: str, toolbox: Toolbox, messages: list[Shown]
+        self,
+        chat: Conversation,
+        action: Action,
+        text: str,
+        lexicon: Lexicon,
+        messages: list[Shown],
     ) -> None:
         def notice(fact: str) -> None:
             messages.append(Shown("notice", fact))
 
-        def tutor(said: str, instruction: str, tools: Toolbox | None = None) -> None:
-            reply = self._reply(session, said, instruction, tools)
-            messages.append(Shown("tutor", reply, tentative=not session.known))
+        def toolbox() -> Toolbox:
+            return Toolbox(self.dictionary, lexicon, self.exclude_urls)
 
-        def finish(said: str) -> None:
-            session.finish()
-            tutor(said, prompts.recap(session.answer, known=session.known))
-            session.recapped = True
+        def tutor(said: str, instruction: str, look_up: bool = False) -> None:
+            tools = toolbox() if look_up else None
+            messages.append(self._reply(chat, said, instruction, tools))
 
-        if action in HINTS and not session.finished and action not in session.hints:
-            session.hints.append(action)
-        if action in ("reveal", "best_guess"):
-            session.revealed = True
-        if action == "start":
-            messages.append(self._start(session, toolbox))
-        elif action == "reveal":
-            notice(f"The answer is {session.answer}.")
-            finish("Show me the answer.")
-        elif action == "best_guess":
-            notice(f"My best guess is {session.answer}. It fits, but I can't prove it.")
-            finish("Show me your best guess.")
-        elif action == "recap":  # when the first one failed
-            finish("Recap the clue for me.")
-        elif action == "guess":
-            session.said.append(text)
-            guess = normalize_answer(text)
-            outcome, fact = _judge(session, guess)
-            if fact:
+        def canned(said: str, reply: str) -> None:
+            messages.append(Shown("tutor", reply))
+            _remember(chat, said, reply)
+
+        session = chat.session
+        if action == "message":
+            chat.said.append(text)
+            del chat.loose[:-MAX_LOOSE]
+            if (
+                session
+                and session.answer
+                and not session.finished
+                and not session.ruled_out
+                and normalize_answer(text) == session.answer
+            ):  # nothing but the answer: comparing words needs no model
+                outcome, fact = _judge(session, session.answer)
                 notice(fact)
-            if session.finished:
-                finish(f"My guess: {guess}")
-            elif outcome != "wrong length":
-                tutor(f"My guess: {guess}", prompts.guess_note(outcome, guess), toolbox)
-        elif action == "message":
-            session.said.append(text)
-            was_finished = session.finished
-            if not was_finished:
-                _add_submit_guess(session, toolbox, text, notice)
-            tutor(text, _checked(session, text), toolbox)
-            if session.finished and not was_finished:  # the reply was the recap
+                tutor(text, prompts.guess_note(outcome, session.answer))
                 session.recapped = True
-        elif action == "thoughts":
-            tutor("Yes, share your thoughts.", prompts.ASKED["thoughts"], toolbox)
-            session.thoughts_given = messages[-1].text not in FALLBACKS
-        elif action == "letter":
-            position = session.cells().index("")
-            letter = session.answer[position]
-            session.given.add(position)
-            notice(f"Letter {position + 1} is {letter}.")
-            instruction = prompts.ASKED["letter"].format(position=position + 1, letter=letter)
-            tutor("Give me a letter.", instruction)
-        else:
-            session.shown.update(SHOWS[action])
-            tutor(f"Tell me about the {LABELS[action].lower()}.", prompts.ASKED[action])
+            else:
+                self._do(chat, text, notice, tutor, canned, lexicon)
+        elif action == "practice":
+            try:
+                self.practice(chat)
+            except InvalidInputError as exc:
+                canned(LABELS[action], str(exc))
+            else:
+                canned(LABELS[action], PRACTICE_AGAIN if chat.past else PRACTICE_START)
+        elif session and action == "start":
+            canned(LABELS[action], self._solve(chat, lexicon))
+        elif session:
+            instruction = _show(session, action, notice)
+            tutor(LABELS[action], instruction, look_up=action == "thoughts")
+            _shown(session, action, messages[-1].text)
 
-    def _start(self, session: Session, toolbox: Toolbox) -> Shown:
-        """Practice clues are known already; the user's own clue is solved first."""
+    def _do(
+        self,
+        chat: Conversation,
+        text: str,
+        notice: Callable[[str], None],
+        tutor: Callable[[str, str, bool], None],
+        canned: Callable[[str, str], None],
+        lexicon: Lexicon,
+    ) -> None:
+        """Find out what a typed message wants, do that, and reply."""
+        session = chat.session
+        doing = _Doing(self, chat, text, notice)
+        doing.run_all(self._read(chat, text))
+        about_clue = session is not None and not doing.elsewhere
+        if session and about_clue:  # moving on, say, isn't playing it
+            session.touched = True
+        if doing.opened and chat.session:
+            # Not left to the model: seen live, it introduced a clue that it had made up.
+            again = PRACTICE_AGAIN if chat.past else PRACTICE_START
+            intro = REOPENED if doing.reopened else again
+            if not chat.session.started:
+                intro = self._solve(chat, lexicon)
+            canned(text, f"{intro} {NOT_ALL}" if doing.undone else intro)
+            return
+        if doing.ask and not doing.then:
+            canned(text, SHALL_I)
+            return
+        look_up = chat.session is not None and (doing.look_up or not doing.then)
+        tutor(text, "\n".join(doing.then) or _instruction(session, text), look_up)
+        if doing.ask:
+            canned("", SHALL_I)
+        if chat.session:
+            for action in doing.shown:
+                _shown(chat.session, action, chat.history[-1]["content"])
+
+    def _read(self, chat: Conversation, text: str) -> list["Want"]:
+        """What the message asks for, as steps for `_Doing`. [] when it is just talk."""
+        session = chat.session
+        wants = ["practice_clue", "own_clue", "progress", "talk"]
+        parts = session.options() if session else []
+        if session and not session.finished:
+            wants += ["submit_guess", "known_letters"]
+        if parts:
+            wants.append("show_part")
+        clue = "No clue is open."
+        if session:
+            state = "finished" if session.finished else "not finished"
+            clue = f"Open clue ({state}): {session.clue} ({session.enumeration})"
+        if parts:  # seen live: a part named above that this clue lacks made the call fail
+            clue += f"\nParts it has now: {', '.join(parts)}."
+        messages: list[Message] = [
+            {"role": "system", "content": f"{clue}\n\n{prompts.READ}"},
+            *chat.history[-READ_BACK:],
+            {"role": "user", "content": text},
+        ]
+        try:
+            reply = self.llm.complete(
+                messages,
+                json_schema=prompts.read_schema(wants, [*parts], TECHNIQUES),
+                max_tokens=MAX_TOKENS,
+                effort="low",
+            )
+            steps = Reading.model_validate_json(reply.content).steps
+        except (StructuredOutputError, ValidationError) as exc:
+            logger.warning("couldn't read the message, so just replying: %s", exc)
+            return []
+        chat.cost = reply.usage.total_tokens
+        logger.info("read: %d tokens, %s", chat.cost, [s.want for s in steps])
+        opening = any(s.want == "own_clue" for s in steps)
+        if not opening and (found := next((s for s in steps if _is_own(s, session, text)), None)):
+            found.want, opening = "own_clue", True
+        # A part without a name is no request for one.
+        steps = [s for s in steps if s.want != "show_part" or s.part]
+        # A clue in the same message can have letters, even with none open now.
+        return [s for s in steps if s.want in wants or (opening and s.want == "known_letters")]
+
+    def _solve(self, chat: Conversation, lexicon: Lexicon) -> str:
+        """Work out the open clue, unless its parse is known, and say how that went."""
+        session = chat.session
+        assert session is not None
         opening = PRACTICE_START
         if not session.known:
 
             def progress(step: Step) -> None:
-                session.progress = PROGRESS.get(step.tool, SOLVING)
+                chat.progress = PROGRESS.get(step.tool, SOLVING)
                 if step.kind == "tool":
-                    self._log_tool(session, step.tool, step.arguments, step.result)
+                    self._log_tool(chat, step.tool, step.arguments, step.result)
 
+            chat.progress = SOLVING
+            # Its own toolbox: the tutor's tools are not the solver's.
+            toolbox = Toolbox(self.dictionary, lexicon, self.exclude_urls)
             solved = Solver(self.llm, toolbox, on_step=progress).solve(
                 session.clue, session.enumeration, pattern=session.pattern
             )
@@ -611,38 +890,36 @@ class Tutor:
                 session.known = solved.verdict.status == "confirmed"
             opening = SOLVED_START if session.known else UNSURE_START
         session.started = True
-        session.history.append({"role": "assistant", "content": opening})
-        return Shown("tutor", opening)
+        return opening
 
     # --- talking to the model ---
 
-    def _reply(self, session: Session, said: str, instruction: str, toolbox: Toolbox | None) -> str:
-        """The model's reply, after any tool calls, checked for the answer."""
+    def _reply(
+        self, chat: Conversation, said: str, instruction: str, toolbox: Toolbox | None
+    ) -> Shown:
+        """The model's reply, after any lookups, checked before anyone sees it."""
         began, tokens = time.monotonic(), 0
-        judging = toolbox is not None or not session.known
-        system = prompts.system_prompt(
-            session.clue,
-            session.enumeration,
-            session.pattern,
-            session.worksheet,
-            session.verdict,
-            known=session.known,
-            secret=not session.finished,
-        )
-        if not session.known:
-            instruction += "\n" + prompts.UNPROVEN
+        session = chat.session
+
+        def told(instruction: str) -> Message:
+            unproven = session is not None and not session.known
+            text = instruction + ("\n" + prompts.UNPROVEN if unproven else "")
+            return {"role": "system", "content": text}
+
         messages: list[Message] = [
-            {"role": "system", "content": system},
-            *session.history[-HISTORY:],
+            {},  # what it knows of the clue: filled in before each call, as verify changes it
+            *chat.history[-HISTORY:],
             {"role": "user", "content": said},
-            {"role": "system", "content": instruction},
+            told(instruction),
         ]
 
-        def ask(tools: list[dict[str, Any]] | None = None) -> Completion:
+        def ask(specs: list[dict[str, Any]] | None = None) -> Completion:
             nonlocal tokens
+            messages[0] = {"role": "system", "content": _system(chat)}
             # Explaining a known part is easy; judging their idea or an unknown parse is not.
-            effort: Effort = "medium" if judging else "low"
-            reply = self.llm.complete(messages, tools=tools, max_tokens=MAX_TOKENS, effort=effort)
+            hard = session is not None and (toolbox is not None or not session.known)
+            effort: Effort = "medium" if hard else "low"
+            reply = self.llm.complete(messages, tools=specs, max_tokens=MAX_TOKENS, effort=effort)
             tokens += reply.usage.total_tokens
             return reply
 
@@ -658,59 +935,93 @@ class Tutor:
             raise LLMError("the model replied with nothing")
 
         text = ""
-        if toolbox is not None:
+        if toolbox is not None and session:
             self._add_verify(session, toolbox)
-            text = self._use_tools(session, messages, toolbox, ask)
+            text = self._use_tools(chat, messages, toolbox, ask)
         text = text or words()
-        if session.gives_away(text):
-            logger.info("the reply gave the answer away: asking for another wording")
+        if problem := self._problem(chat, text):
+            logger.info("asking for another wording: %s", problem.splitlines()[0])
             messages.append({"role": "assistant", "content": text})
-            messages.append({"role": "system", "content": prompts.REWORD})
+            messages.append({"role": "system", "content": problem})
             text = words()
-            if session.gives_away(text):
-                logger.warning("the second wording gave it away too: showing the fallback")
-                text = FALLBACKS[1] if session.gives_away(FALLBACKS[0]) else FALLBACKS[0]
-        session.replies.append(text)
-        session.cost = tokens
+            if problem := self._problem(chat, text):
+                logger.warning("the second wording was no better: showing the fallback")
+                safe = FALLBACKS if problem == prompts.REWORD else (NO_CLUE_OF_MINE, *FALLBACKS)
+                text = next((f for f in safe if not chat.gives_away(f)), FALLBACKS[-1])
+        if session:
+            session.replies.append(text)
+        chat.cost = (chat.cost or 0) + tokens
         logger.info("turn: %d tokens, %.1fs", tokens, time.monotonic() - began)
-        session.history += [
-            {"role": "user", "content": said[:MAX_HISTORY_CHARS]},
-            {"role": "assistant", "content": text[:MAX_HISTORY_CHARS]},
-        ]
-        return text
+        _remember(chat, said, text)
+        return Shown("tutor", text, tentative=session is not None and not session.known)
+
+    def _problem(self, chat: Conversation, text: str) -> str:
+        """What the model must put right before this reply can be shown; "" if nothing."""
+        if chat.gives_away(text):
+            return prompts.REWORD
+        clues = [s.clue for s in chat.clues] + [c.clue for c in practice_clues()]
+        typed = [*chat.loose, *(text for s in chat.clues for text in s.said)]
+        # Typed before the first clue, and still talked about.
+        typed += [str(m["content"]) for m in chat.history if m["role"] == "user"]
+        answers = {s.answer for s in chat.clues if s.answer}
+        for presented in presented_clues(text, answers):
+            if not is_one_of(presented, clues, typed) and not (
+                self.store and self.store.has_clue(presented)
+            ):
+                return prompts.NOT_A_CLUE
+        return ""
 
     def _use_tools(
         self,
-        session: Session,
+        chat: Conversation,
         messages: list[Message],
         toolbox: Toolbox,
         ask: Callable[[list[dict[str, Any]]], Completion],
     ) -> str:
-        """Let the model call tools until it answers in words; "" if it never does."""
+        """Let the model call tools until it answers in words; "" if it never does. The same call
+        again isn't run, unless it is verify_parse and the session has changed since."""
+        messages[-1]["content"] += "\n" + prompts.ROUNDS.format(rounds=MAX_ROUNDS)
+        asked: dict[tuple[str, str], Snapshot | None] = {}
+
+        def seen(tool: str) -> Snapshot | None:
+            changes = tool == "verify_parse" and chat.session
+            return Snapshot.model_validate(chat.session) if changes else None
+
         for _ in range(MAX_ROUNDS):
             try:
                 reply = ask(toolbox.specs())
             except InvalidToolCallError:
                 messages.append({"role": "user", "content": "Use only the tools provided."})
                 continue
+            except RequestTooLargeError as exc:  # over the per-minute limit: waiting won't help
+                logger.warning("too large, so asking for a reply without tools: %s", exc)
+                shorten_results(messages)
+                break
             if not reply.tool_calls:
                 return _plain(reply.content)
             messages.append(reply.as_message())
             for call in reply.tool_calls:
-                session.progress = PROGRESS.get(call.name, THINKING)
-                result = toolbox.run(call.name, call.arguments)[:MAX_RESULT_CHARS]
-                self._log_tool(session, call.name, call.arguments, result)
+                chat.progress = PROGRESS.get(call.name, THINKING)
+                question = (call.name, json.dumps(call.arguments, sort_keys=True))
+                if question in asked and asked[question] == seen(call.name):
+                    result = json.dumps({"note": REPEATED_CALL_NOTE})
+                else:
+                    result = toolbox.run(call.name, call.arguments)[:MAX_RESULT_CHARS]
+                    asked[question] = seen(call.name)
+                self._log_tool(chat, call.name, call.arguments, result)
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
-            session.progress = THINKING
+            chat.progress = THINKING
         messages.append({"role": "system", "content": prompts.IN_WORDS})
         return ""
 
     def _log_tool(
-        self, session: Session, tool: str, arguments: dict[str, Any], result: str
+        self, chat: Conversation, tool: str, arguments: dict[str, Any], result: str
     ) -> None:
         if self.store:
             payload = {"tool": tool, "arguments": arguments, "result": result[:MAX_RESULT_CHARS]}
-            self.store.log(session.id, Event("tool", payload))
+            self.store.log(
+                chat.id, chat.session.id if chat.session else None, Event("tool", payload)
+            )
 
     def _add_verify(self, session: Session, toolbox: Toolbox) -> None:
         """Give the model `verify` for this clue. A confirmed parse becomes the known one."""
@@ -734,8 +1045,9 @@ class Tutor:
                     session.shown.clear()
                 session.worksheet, session.verdict, session.known = sheet, verdict, True
                 session.made_by = "tutor"
-            elif verdict.status == "pencilled" and session.worksheet is None:
-                # The solver found nothing: now there is a best guess the user can ask for.
+            elif verdict.status == "pencilled" and (session.worksheet is None or session.ruled_out):
+                # There was nothing to show: now there is a best guess the user can ask for.
+                session.tried.add(session.answer)
                 session.worksheet, session.verdict = sheet, verdict
                 session.made_by = "tutor"
             result: dict[str, Any] = {
@@ -753,40 +1065,271 @@ class Tutor:
         )
 
 
-def _asked(action: Action, text: str, typed: str) -> list[Event]:
-    """What the user did, as their side of the chat showed it."""
-    if action == "start":
-        return []
-    kind: Kind = "tap"
-    shown = LABELS.get(action, "")
+class Placed(BaseModel):
+    position: int
+    letter: str
+
+
+class Want(BaseModel):
+    """One thing a message asks for. Every field but the first is empty when it has no use."""
+
+    want: str
+    technique: str = ""
+    part: str = ""
+    word: str = ""
+    clue: str = ""
+    length: str = ""
+    pattern: str = ""
+    letters: list[Placed] = []
+
+
+def _is_own(step: Want, session: Session | None, text: str) -> bool:
+    """Whether a step, whatever it is called, holds a clue of their own: typed in this message
+    with its length. Seen live: a typed clue was read as show_part, and then solved out loud.
+    Sharing a word with the open clue may just be talk about that one, so it doesn't count."""
+    clue, pasted = split_length(step.clue)
+    length, rest = as_enumeration(step.length) or pasted, outside(clue, text)
+    if rest is None or not re.match(ENUMERATION, length, re.ASCII):
+        return False
+    now = {*normalize_phrase(session.clue).split()} if session else set()
+    shared = now & {*normalize_phrase(clue).split()} - LINK_WORDS
+    return not shared and says_length(length, step.pattern, rest)
+
+
+class Reading(BaseModel):
+    steps: list[Want]
+
+
+class _Doing:
+    """Does what a message asked for, and collects how to reply to it.
+
+    `then`: what the reply is to say. `opened`: another clue is open, which code introduces.
+    `reopened`: it is one they left earlier. `undone`: something they asked for got no reply, if
+    a clue was opened. `ask`: they seem to want the answer, so ask whether to show it. `shown`: the
+    options they were given. `elsewhere`: it was about something other than the open clue.
+    `look_up`: the reply may need the lookup tools.
+    """
+
+    def __init__(
+        self, tutor: Tutor, chat: Conversation, message: str, notice: Callable[[str], None]
+    ) -> None:
+        self.tutor, self.chat, self.message, self.notice = tutor, chat, message, notice
+        self.then: list[str] = []
+        self.shown: list[Action] = []
+        self.opened = self.reopened = self.undone = self.ask = False
+        self.elsewhere = self.look_up = False
+        self.own = False  # they typed a clue: what follows is about that one
+
+    def run_all(self, steps: list[Want]) -> None:
+        """In order, but what needs explaining waits: opening a clue takes up the whole reply.
+        So a hint for the clue they leave is neither given nor counted."""
+        opening = any(s.want in ("practice_clue", "own_clue") for s in steps)
+        steps = sorted(steps, key=lambda s: opening and s.want in ("show_part", "progress"))
+        for step in steps:
+            letters = self.own and step.want == "known_letters"
+            if self.own and not self.opened and step.want in ("known_letters", "submit_guess"):
+                continue  # about the clue they typed, which isn't open yet
+            if not self.opened or letters:
+                self.run(step)
+            elif step.want != "talk":
+                self.undone = True
+
+    def run(self, step: Want) -> None:
+        """One step of a reading."""
+        does: dict[str, Callable[[Want], str]] = {
+            "practice_clue": self.practice_clue,
+            "own_clue": self.own_clue,
+            "known_letters": self.known_letters,
+            "show_part": self.show_part,
+            "submit_guess": self.submit_guess,
+            "progress": self.progress,
+        }
+        if step.want not in does:
+            return  # just talk
+        try:
+            note = does[step.want](step)
+        except InvalidInputError as exc:
+            note = prompts.PROBLEM.format(problem=exc)
+            self.undone = True
+        if note:
+            self.then.append(note)
+        self.tutor._log_tool(self.chat, step.want, step.model_dump(exclude_defaults=True), note)
+
+    def practice_clue(self, step: Want) -> str:
+        self.elsewhere = True
+        self.tutor.practice(self.chat, step.technique or None, typed=True)
+        self.opened = True
+        return ""
+
+    def own_clue(self, step: Want) -> str:
+        self.elsewhere = True
+        now = self.chat.session
+        same = now is not None and normalize_phrase(step.clue) == normalize_phrase(now.clue)
+        if same and now and as_enumeration(step.length) in ("", now.enumeration):
+            raise InvalidInputError("that clue is open already.")
+        self.own = True
+        letters = [(p.position, p.letter) for p in step.letters]
+        left = list(self.chat.past)
+        opened = self.tutor.own_clue(self.chat, step.clue, step.length, step.pattern, letters)
+        self.opened, self.reopened = True, any(s is opened for s in left)
+        return ""
+
+    def known_letters(self, step: Want) -> str:
+        session = self.chat.session
+        if session is None or session.finished:
+            raise InvalidInputError("no clue is open for those letters.")
+        size = sum(enumeration_lengths(session.enumeration))
+        filled = fill(
+            session.pattern or "?" * size,
+            step.pattern,
+            [(p.position, p.letter) for p in step.letters],
+            "\n".join(session.said),
+        )
+        session.pattern = filled if filled.strip("?") else None
+        clashes = session.clashes()
+        if clashes and session.known:
+            places = ", ".join(f"letter {i}" for i in clashes)
+            return prompts.LETTERS_CLASH.format(places=places)
+        self.look_up = not session.known
+        return prompts.LETTERS_AGAINST_GUESS if clashes else prompts.LETTERS_IN
+
+    def show_part(self, step: Want) -> str:
+        session = self._session()
+        if session.finished and step.part in ANSWERS:
+            return ""  # "is it marbles? if not, reveal it", and it was
+        part = next((o for o in session.options() if o == step.part), None)
+        if part is None:
+            raise InvalidInputError(f"this clue has no {step.part or 'such part'} to show.")
+        if part == "start":
+            self.opened = True  # as if it had just been typed: it is solved next
+            return ""
+        if part in ANSWERS and not self.chat.asked_to_show():
+            # A misreading here can't be taken back, so a typed request is checked. Without
+            # this `if`, it is granted at once, as a tap is.
+            self.ask = True
+            return ""
+        self.shown.append(part)
+        self.look_up = part == "thoughts"  # those are worth testing first
+        return _show(session, part, self.notice)
+
+    def submit_guess(self, step: Want) -> str:
+        """Understanding that it is a guess was the model's job, comparing words is code's. Only
+        a word in this very message counts, so the model can't guess for them."""
+        session, guess = self._session(), normalize_answer(step.word)
+        if session.finished or not mentions(guess, self.message):
+            return ""
+        outcome, fact = _judge(session, guess)
+        if fact:
+            self.notice(fact)
+        if session.finished:
+            self.shown.append("recap")
+        else:
+            self.look_up = True
+            self.undone = self.undone or not fact  # they have been told nothing about it yet
+        return prompts.guess_note(outcome, guess)
+
+    def progress(self, step: Want) -> str:
+        self.elsewhere = True
+        store = self.tutor.store
+        if store is None:
+            raise InvalidInputError("nothing is being saved at the moment, so nothing is counted.")
+        try:
+            rows = store.struggles()
+        except StoreError:
+            raise InvalidInputError("the counts can't be reached just now.") from None
+        counts = [
+            f"{r.technique}: played {r.played}, solved without help {r.alone}, "
+            + (f"needed the indicator {r.needed}, " if r.indicated else "")
+            + f"revealed {r.revealed}"
+            for r in rows
+        ]
+        return prompts.PROGRESS_NOTE.format(counts="; ".join(counts) or "none yet")
+
+    def _session(self) -> Session:
+        assert self.chat.session is not None  # these steps are only offered with a clue open
+        return self.chat.session
+
+
+def _show(session: Session, action: Action, notice: Callable[[str], None]) -> str:
+    """Give them the option they asked for, by tapping or typing. Returns how to explain it."""
+    session.touched = True
+    if action in HINTS and not session.finished and action not in session.hints:
+        session.hints.append(action)
+    if action in ("reveal", "best_guess", "recap"):
+        if action == "reveal":
+            notice(f"The answer is {session.answer}.")
+        elif action == "best_guess":
+            notice(f"My best guess is {session.answer}. It fits, but I can't prove it.")
+        session.revealed = session.revealed or action != "recap"
+        session.finish()
+        return prompts.recap(session.answer, known=session.known)
+    if action == "letter":
+        position = session.unexplained  # the same one again, if the model failed after it
+        if position is None:
+            position = session.cells().index("")
+        letter = session.answer[position]
+        session.unexplained = position
+        session.given.add(position)
+        notice(f"Letter {position + 1} is {letter}.")
+        return prompts.ASKED["letter"].format(position=position + 1, letter=letter)
+    session.shown.update(SHOWS.get(action, ()))
+    return prompts.ASKED[action]
+
+
+def _shown(session: Session, action: Action, reply: str) -> None:
+    """The explanation went out: that option isn't offered again."""
+    if action == "thoughts":
+        session.thoughts_given = reply not in FALLBACKS
+    elif action == "letter":
+        session.unexplained = None
+    elif session.finished and action in ("reveal", "best_guess", "recap"):
+        session.recapped = True
+
+
+def _remember(chat: Conversation, said: str, reply: str) -> None:
+    if said:
+        chat.history.append({"role": "user", "content": said[:MAX_HISTORY_CHARS]})
+    chat.history.append({"role": "assistant", "content": reply[:MAX_HISTORY_CHARS]})
+    del chat.history[:-HISTORY]
+
+
+def _chat(chat: Conversation) -> Chat:
+    now = chat.session.id if chat.session else None
+    snapshot = ConversationSnapshot(history=chat.history, since=chat.since, open=now)
+    return Chat(id=chat.id, snapshot=snapshot.model_dump(mode="json"))
+
+
+def _practising(number: int, clue: PracticeClue) -> Session:
+    """A built-in clue, ready to play."""
+    return Session(
+        clue.clue,
+        clue.enumeration,
+        practice=number,
+        worksheet=clue.worksheet,
+        known=True,
+        started=True,
+        made_by="builtin",
+    )
+
+
+def _told(message: Shown, cost: int | None = None) -> Event:
+    payload = {"from": message.kind, "text": message.text, "tentative": message.tentative}
+    return Event("message", payload, cost if message.kind == "tutor" else None)
+
+
+def _asked(chat: Conversation, action: Action, text: str) -> Event:
+    """What the user did, as their side of the chat shows it."""
+    kind: Kind = "message" if action == "message" else "tap"
     if action in ("reveal", "best_guess"):
         kind = "reveal"
-    elif action == "guess":
-        kind, shown = "guess", f"My answer: {text.upper()}"
-    if typed and action != "guess":  # typed words, even when they only meant a button
-        shown = typed
-        kind = "message" if action == "message" else kind
-    return [Event(kind, {"from": "user", "text": shown, "action": action})]
-
-
-def _understand(session: Session, text: str) -> tuple[Action, str]:
-    """Typed text that is nothing but a button or the answer needs no model to understand."""
-    options = session.options()
-    if "thoughts" in options and YES.fullmatch(text):
-        return "thoughts", ""
-    if GIVE_UP.fullmatch(text):
-        if "reveal" in options:
-            return "reveal", ""
-        if "best_guess" in options:
-            return "best_guess", ""
-    if session.answer and not session.finished and normalize_answer(text) == session.answer:
-        return "guess", session.answer
-    return "message", text
+    label = next((o["label"] for o in chat.state()["options"] if o["id"] == action), "")
+    return Event(kind, {"from": "user", "text": text or label, "action": action})
 
 
 def _judge(session: Session, guess: str) -> tuple[prompts.Outcome, str]:
     """Compare a word offered as the answer with ours, and mark the clue solved if it is.
     Returns the outcome and what to tell the user as a fact, if anything is certain."""
+    session.touched = True
     session.offered.add(guess)
     size = len(session.cells())
     wrong = len(guess) != size or (session.known and guess != session.answer)
@@ -795,35 +1338,13 @@ def _judge(session: Session, guess: str) -> tuple[prompts.Outcome, str]:
         session.wrong_guesses += 1
     if len(guess) != size:
         return "wrong length", f"That has {len(guess)} letters, and the answer has {size}."
-    if guess == session.answer:
+    if guess == session.answer and not session.ruled_out:
         session.finish()
         if session.known:
             return "right", f"Yes, {guess} is right."
         mine = ", and I had it too" if guess == session.solver_answer else ""
         return "fits but unproven", f"{guess} fits{mine}, but I can't prove it."
     return ("wrong", f"It's not {guess}.") if session.known else ("untested", "")
-
-
-def _add_submit_guess(
-    session: Session, toolbox: Toolbox, message: str, notice: Callable[[str], None]
-) -> None:
-    """Let the model say "this is their guess": understanding people is its job, comparing
-    words is code's. Only a word in this very message counts, so it can't guess for them."""
-
-    def submit_guess(word: str) -> dict[str, str]:
-        guess = normalize_answer(word)
-        if session.finished:
-            return {"error": "The clue is finished already."}
-        if not mentions(guess, message):
-            return {"error": "They did not type that word in this message, so it is no guess."}
-        outcome, fact = _judge(session, guess)
-        if fact:
-            notice(fact)
-        return {"result": outcome, "note": prompts.guess_note(outcome, guess)}
-
-    toolbox.tools["submit_guess"] = Tool(
-        "submit_guess", prompts.SUBMIT_GUESS, prompts.SUBMIT_GUESS_ARGS, submit_guess
-    )
 
 
 def _has_piece(piece: str, text: str) -> bool:
@@ -833,14 +1354,36 @@ def _has_piece(piece: str, text: str) -> bool:
     return f" {piece.lower()} " in f" {normalize_phrase(text)} "
 
 
-def _checked(session: Session, text: str) -> str:
-    """The instruction for a typed message, with what code knows about it."""
-    if session.finished or not session.answer:
+def _instruction(session: Session | None, text: str) -> str:
+    """The instruction for a message that is just talk, with what code knows about it."""
+    if session is None or session.finished or not session.answer or session.ruled_out:
         return prompts.REPLY
     if mentions(session.answer, text):
         return prompts.HAS_ANSWER
     note = prompts.NO_ANSWER if session.known else prompts.REPLY
     return note + (prompts.MENTIONED_EARLIER if session.typed(session.answer) else "")
+
+
+def _system(chat: Conversation) -> str:
+    """What the model knows right now: the open clue, and which ones they left."""
+    session = chat.session
+    if session is None:
+        text = f"{prompts.TUTOR}\n\n{prompts.NO_CLUE}"
+    else:
+        text = prompts.system_prompt(
+            session.clue,
+            session.enumeration,
+            session.pattern,
+            session.worksheet,
+            session.verdict,
+            known=session.known,
+            secret=not session.finished,
+            ruled_out=session.ruled_out,
+        )
+    if left := chat.unsolved()[-3:]:
+        clues = "; ".join(f"{s.clue} ({s.enumeration})" for s in left)
+        text += "\n\n" + prompts.LEFT.format(clues=clues)
+    return text
 
 
 def _plain(text: str) -> str:

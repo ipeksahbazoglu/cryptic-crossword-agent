@@ -36,12 +36,12 @@ NOT_SAVING = (
     "trying."
 )
 NOT_MIGRATED = (
-    "The database isn't set up, so nothing will be saved. Run cryptic-agent db migrate, then "
+    "The database isn't up to date, so nothing will be saved. Run cryptic-agent db migrate, then "
     "start the chat again."
 )
 
 MadeBy = Literal["builtin", "blogger", "solver", "tutor"]
-Kind = Literal["message", "tap", "guess", "tool", "reveal"]
+Kind = Literal["message", "tap", "tool", "reveal"]
 
 
 class StoreError(Exception):
@@ -67,6 +67,21 @@ class Record(BaseModel):
     wrong_guesses: int
     parse: Parse | None
     snapshot: dict[str, Any]
+
+
+class Chat(BaseModel):
+    """A conversation as it is saved, apart from its clues and events."""
+
+    id: str
+    snapshot: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Saved:
+    """What a conversation is restored from. A session's snapshot is None once pruned."""
+
+    snapshot: dict[str, Any]
+    sessions: list[tuple[str, dict[str, Any] | None]]  # by id, oldest first
 
 
 @dataclass(frozen=True)
@@ -146,6 +161,10 @@ CROSS JOIN LATERAL (
     FROM sessions WHERE clue_id = c.id
 ) h
 WHERE h.solved IS NOT TRUE
+  AND c.text <> %(now_open)s
+  AND (%(technique)s::text IS NULL
+       OR p.worksheet -> 'wordplay' @> jsonb_build_array(
+           jsonb_build_object('mechanism', %(technique)s::text)))
   AND (h.last_used IS NULL OR h.last_used < %(now)s - interval '14 days')
 ORDER BY h.last_used IS NOT NULL,
          h.opened NULLS FIRST,
@@ -224,28 +243,40 @@ class Store:
         return applied
 
     def prune(self) -> int:
-        """Forget the chats of sessions last used over 3 months ago; keep the sessions.
-        Returns how many events were deleted."""
+        """Forget the chats of sessions last used over 3 months ago, and what was said that long
+        ago with no clue open; keep the sessions. Returns how many events were deleted."""
         with self._db() as conn:
             # Updating first locks the rows, so a chat saved meanwhile keeps all of itself.
+            conn.execute(
+                "UPDATE conversations SET snapshot = NULL "
+                "WHERE last_used_at < %s - interval '3 months'",
+                [self.now()],
+            )
+            # One still in use keeps nothing that old either; see Conversation.since.
+            conn.execute(
+                "UPDATE conversations SET snapshot = jsonb_set(snapshot, '{history}', '[]') "
+                "WHERE (snapshot ->> 'since')::timestamptz < %s - interval '3 months'",
+                [self.now()],
+            )
             old = conn.execute(
                 "UPDATE sessions SET snapshot = NULL "
                 "WHERE last_used_at < %s - interval '3 months' RETURNING id",
                 [self.now()],
             ).fetchall()
             return conn.execute(
-                "DELETE FROM session_events WHERE session_id = ANY (%s)",
-                [[row["id"] for row in old]],
+                "DELETE FROM session_events WHERE at < %s - interval '3 months' "
+                "AND (session_id IS NULL OR session_id = ANY (%s))",
+                [self.now(), [row["id"] for row in old]],
             ).rowcount
 
-    def pruned(self, session_id: str) -> bool:
-        """Has this session's chat been forgotten? False when the database can't say."""
+    def pruned(self, chat_id: str) -> bool:
+        """Has this conversation been forgotten? False when the database can't say."""
         if self._resting():
             return False
         try:
             with self._db() as conn:
-                query = "SELECT 1 FROM sessions WHERE id = %s AND snapshot IS NULL"
-                return conn.execute(query, [session_id]).fetchone() is not None
+                query = "SELECT 1 FROM conversations WHERE id = %s AND snapshot IS NULL"
+                return conn.execute(query, [chat_id]).fetchone() is not None
         except StoreError:
             return False
 
@@ -258,42 +289,61 @@ class Store:
 
     # --- a chat ---
 
-    def start(self, record: Record) -> None:
-        """Save a new session; any other one still being played has been left."""
+    def start(self, chat: Chat, record: Record) -> None:
+        """Save a clue just opened; any other one still being played has been left."""
 
         def work(conn: psycopg.Connection[dict[str, Any]]) -> None:
             conn.execute("UPDATE sessions SET state = 'left' WHERE state = 'playing'")
-            self._upsert(conn, record)
+            self._upsert(conn, chat, record)
 
         self._write(work)
 
-    def save(self, record: Record, events: Sequence[Event] = ()) -> None:
+    def save(self, chat: Chat, record: Record | None, events: Sequence[Event] = ()) -> None:
+        """Save a conversation with its open clue, if any, and what has just happened."""
+
         def work(conn: psycopg.Connection[dict[str, Any]]) -> None:
-            self._upsert(conn, record)
+            self._upsert(conn, chat, record)
             for event in events:
-                _event(conn, record.id, event)
+                _event(conn, chat.id, record.id if record else None, event, self.now())
 
         self._write(work)
 
-    def log(self, session_id: str, event: Event) -> None:
-        self._write(lambda conn: _event(conn, session_id, event))
+    def log(self, chat_id: str, session_id: str | None, event: Event) -> None:
+        self._write(lambda conn: _event(conn, chat_id, session_id, event, self.now()))
 
-    def _upsert(self, conn: psycopg.Connection[dict[str, Any]], record: Record) -> None:
+    def _upsert(
+        self, conn: psycopg.Connection[dict[str, Any]], chat: Chat, record: Record | None
+    ) -> None:
+        conn.execute(
+            """
+            INSERT INTO conversations (id, started_at, last_used_at, snapshot)
+            VALUES (%(id)s, %(now)s, %(now)s, %(snapshot)s)
+            ON CONFLICT (id) DO UPDATE SET
+                last_used_at = EXCLUDED.last_used_at, snapshot = EXCLUDED.snapshot
+            """,
+            {"id": chat.id, "now": self.now(), "snapshot": Jsonb(_clean(chat.snapshot))},
+        )
+        if record is None:
+            return
         clue_id = _clue(conn, record.clue, record.enumeration, record.answer)
         parse_id = _parse(conn, clue_id, record.parse) if record.parse else None
         conn.execute(
             """
-            INSERT INTO sessions (id, clue_id, parse_id, mode, state, hints_used,
+            INSERT INTO sessions (id, conversation_id, clue_id, parse_id, mode, state, hints_used,
                                   wrong_guesses, started_at, last_used_at, snapshot)
-            VALUES (%(id)s, %(clue_id)s, %(parse_id)s, %(mode)s, %(state)s, %(hints)s,
-                    %(wrong)s, %(now)s, %(now)s, %(snapshot)s)
+            VALUES (%(id)s, %(conversation_id)s, %(clue_id)s, %(parse_id)s, %(mode)s, %(state)s,
+                    %(hints)s, %(wrong)s, %(now)s, %(now)s, %(snapshot)s)
             ON CONFLICT (id) DO UPDATE SET
                 parse_id = EXCLUDED.parse_id, state = EXCLUDED.state,
                 hints_used = EXCLUDED.hints_used, wrong_guesses = EXCLUDED.wrong_guesses,
-                last_used_at = EXCLUDED.last_used_at, snapshot = EXCLUDED.snapshot
+                -- moving on to another clue is no use of this one: its two weeks run on
+                last_used_at = CASE WHEN sessions.snapshot IS DISTINCT FROM EXCLUDED.snapshot
+                                    THEN EXCLUDED.last_used_at ELSE sessions.last_used_at END,
+                snapshot = EXCLUDED.snapshot
             """,
             {
                 "id": record.id,
+                "conversation_id": chat.id,
                 "clue_id": clue_id,
                 "parse_id": parse_id,
                 "mode": record.mode,
@@ -305,32 +355,57 @@ class Store:
             },
         )
 
-    def load(self, session_id: str) -> dict[str, Any] | None:
-        """The snapshot of a session that can still be resumed."""
+    def load(self, chat_id: str) -> Saved | None:
+        """A conversation that can still be resumed."""
         with self._db() as conn:
             row = conn.execute(
-                "SELECT snapshot FROM sessions WHERE id = %s", [session_id]
+                "SELECT snapshot FROM conversations WHERE id = %s", [chat_id]
             ).fetchone()
-        return row["snapshot"] if row else None
+            sessions = conn.execute(
+                "SELECT id, snapshot FROM sessions WHERE conversation_id = %s "
+                "ORDER BY started_at, id",
+                [chat_id],
+            ).fetchall()
+        if row is None or row["snapshot"] is None:
+            return None
+        return Saved(row["snapshot"], [(s["id"], s["snapshot"]) for s in sessions])
 
-    def transcript(self, session_id: str) -> list[dict[str, Any]]:
+    def transcript(self, chat_id: str) -> list[dict[str, Any]]:
         """What was on the screen: tool calls never were, and may name the answer."""
         with self._db() as conn:
             rows = conn.execute(
-                "SELECT payload FROM session_events WHERE session_id = %s AND kind <> 'tool' "
+                "SELECT payload FROM session_events WHERE conversation_id = %s AND kind <> 'tool' "
                 "ORDER BY seq",
-                [session_id],
+                [chat_id],
             ).fetchall()
         return [row["payload"] for row in rows]
 
+    def has_clue(self, text: str) -> bool:
+        """Whether this text ends in a clue we have. A clue of one or two words proves little."""
+        query = (
+            "SELECT 1 FROM clues WHERE text_key LIKE '%% %% %%' "
+            "AND right(%(text)s, length(text_key) + 1) = ' ' || text_key LIMIT 1"
+        )
+        try:
+            with self._db() as conn:
+                params = {"text": " " + normalize_phrase(text)}
+                return conn.execute(query, params).fetchone() is not None
+        except StoreError:
+            return False
+
     # --- practice and progress ---
 
-    def next_practice(self) -> Pick | None:
-        """None: nothing to practise for now."""
+    def next_practice(self, technique: str | None = None, now_open: str = "") -> Pick | None:
+        """The clue to practise next, of this technique if one is given, and not the one that
+        is open. None: nothing for now."""
         with self._db() as conn:
-            row = conn.execute(
-                NEXT_PRACTICE.encode(), {"min_played": MIN_PLAYED, "now": self.now()}
-            ).fetchone()
+            params = {
+                "min_played": MIN_PLAYED,
+                "now": self.now(),
+                "technique": technique,
+                "now_open": now_open,
+            }
+            row = conn.execute(NEXT_PRACTICE.encode(), params).fetchone()
         return Pick.model_validate(row) if row else None
 
     def struggles(self) -> list[Struggle]:
@@ -422,16 +497,24 @@ def _parse(conn: psycopg.Connection[dict[str, Any]], clue_id: int, parse: Parse)
     return parse_id
 
 
-def _event(conn: psycopg.Connection[dict[str, Any]], session_id: str, event: Event) -> None:
+def _event(
+    conn: psycopg.Connection[dict[str, Any]],
+    chat_id: str,
+    session_id: str | None,
+    event: Event,
+    at: datetime,
+) -> None:
     conn.execute(
-        "INSERT INTO session_events (session_id, seq, kind, payload, tokens) "
-        "SELECT %(session)s::text, coalesce(max(seq), 0) + 1, %(kind)s::text, "
-        "%(payload)s::jsonb, %(tokens)s::integer "
-        "FROM session_events WHERE session_id = %(session)s",
+        "INSERT INTO session_events (conversation_id, session_id, seq, kind, payload, tokens, at) "
+        "SELECT %(chat)s::text, %(session)s::text, coalesce(max(seq), 0) + 1, %(kind)s::text, "
+        "%(payload)s::jsonb, %(tokens)s::integer, %(at)s::timestamptz "
+        "FROM session_events WHERE conversation_id = %(chat)s",
         {
+            "chat": chat_id,
             "session": session_id,
             "kind": event.kind,
             "payload": Jsonb(_clean(event.payload)),
             "tokens": event.tokens,
+            "at": at,
         },
     )
