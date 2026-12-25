@@ -76,29 +76,28 @@ NOT_OFFERED = "They haven't given this as their answer: help them to it, don't s
 # reported, and a clue the user typed was solved out loud instead of opened.
 READ = """\
 You read the latest message of a person in a chat about cryptic crossword clues, and say what they
-want, so that code can do it. Don't solve or answer anything. Give one step for each thing they
-want, in order; most messages want just one. Leave every field that has no use as "".
+want, so that code can do it. Don't solve or answer anything. Go by what that message says itself.
+Give one step for each thing they want, in order; most messages want just one. Leave every field
+that has no use for that want as "".
 
+own_clue: they typed out a clue that isn't the open one, whatever else is in the message, or the
+part of it you asked for. clue: its words exactly as typed, without length and letters. length: 7,
+or 3,4 for two words. letters: those they named a place for, 1 the first and -1 the last. pattern:
+only one they typed, like T???S??, copied exactly. Length and letters may also be in their message
+before. Never fill in what they didn't type.
 practice_clue: they want a clue, another one, or to skip this one. technique: only a kind of
 wordplay named in this message, else "" ("another one!" names none).
-own_clue: they typed a clue of their own to work on, or the part of it you asked for. clue: its
-words exactly as typed, without length and letters. length: 7, or 3,4 for two words. letters: those
-they named a place for, 1 the first and -1 the last. pattern: only one they typed, like T???S??,
-copied exactly. Length and letters may also be in their message before. Never fill in what they
-didn't type.
 known_letters: they tell you letters they have in the open clue, as above; ? takes one out.
-show_part: they ask to be told something about the open clue, however they put it, or say yes to
-the tutor's offer of it. part: definition, indicator (which word says what to do), fodder (the words
-worked on), technique (the kind of wordplay), blocks (the pieces of the answer), letter (one more
-letter), thoughts (what each part could be), recap (the full parse), start (try to solve it again).
-The answer itself is part reveal or best_guess: only when they clearly ask for it, or give up on
-the clue ("I give up" is show_part, not a wish for another clue).
-Being stuck names no part, and a guess at how the clue works doesn't ask for one: those are talk.
 submit_guess: they offer a word as their answer, also as a question ("could it be PLANET?"). word:
 exactly as typed. Not when they doubt a word, ask what it means or mention it in passing.
+show_part: they ask to be told a part of the open clue, however they put it, or say yes to the
+tutor's offer of it. part: definition, indicator (which word says what to do), fodder (the words
+worked on), technique (the kind of wordplay), blocks (the pieces of the answer), letter (one more
+letter), thoughts (what each part could be), recap (the full parse), start (try to solve it again).
+The answer itself is part reveal or best_guess: only when they clearly ask for it, or give up.
 progress: they ask how they have been doing over all their clues, or what they find hard.
-talk: all else: an idea of their own, also as a question ("is 'broken' the indicator?", "could it be
-a reversal?"), being stuck, a question, a remark."""
+talk: all else. An idea of their own about the clue is talk, also as a question ("is 'broken' the
+indicator?", "is it a word backwards?"): they want it judged, not to be told. So is being stuck."""
 Outcome = Literal["right", "fits but unproven", "wrong", "wrong length", "untested"]
 PROGRESS_NOTE = """\
 They asked how they are doing. Tell them in a sentence or two, from these counts of clues they

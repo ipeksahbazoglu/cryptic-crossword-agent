@@ -830,9 +830,9 @@ class Tutor:
             state = "finished" if session.finished else "not finished"
             clue = f"Open clue ({state}): {session.clue} ({session.enumeration})"
         if parts:  # seen live: a part named above that this clue lacks made the call fail
-            clue += f"\nThe only parts it has now: {', '.join(parts)}."
+            clue += f"\nParts it has now: {', '.join(parts)}."
         messages: list[Message] = [
-            {"role": "system", "content": f"{prompts.READ}\n\n{clue}"},
+            {"role": "system", "content": f"{clue}\n\n{prompts.READ}"},
             *chat.history[-READ_BACK:],
             {"role": "user", "content": text},
         ]
