@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from cryptic_agent.agent.solver import REPEATED_CALL_NOTE
 from cryptic_agent.agent.tools import Toolbox
+from cryptic_agent.agent.verify import Verdict
 from cryptic_agent.agent.worksheet import Worksheet
 from cryptic_agent.lexicon.store import Lexicon
 from cryptic_agent.llm.client import (
@@ -459,6 +460,95 @@ def test_the_fallback_does_not_leak_either(page: Page) -> None:
 def test_a_failed_rewording_does_not_show_the_leak(page: Page) -> None:
     page.practice().replies(say("MARBLES."), LLMError("down")).turn("definition")
     assert [m["text"] for m in page.messages] == [TROUBLE]
+
+
+def cloud(page: Page, clue: str = "Haze losing carbon is noisy", left: str = "LOUD") -> Page:
+    """CLOUD: without C it is LOUD, which code proved. LOUD all but gives CLOUD away."""
+    step = {"mechanism": "deletion", "indicator": "losing", "fodder": "carbon noisy",
+            "produces": "CLOUD", "explanation": ""}  # fmt: skip
+    haze = [{"text": "Haze", "position": "start"}]
+    sheet = Worksheet.model_validate(
+        PROVEN | {"answer": "CLOUD", "definitions": haze, "wordplay": [step], "link_words": ["is"]}
+    )
+    verdict = Verdict(answer="CLOUD", status="confirmed", checks=[], remainders=(left,))
+    page.tutor._open(
+        page.chat, Session(clue, "5", worksheet=sheet, verdict=verdict, known=True, started=True)
+    )
+    return page.look()
+
+
+@pytest.mark.parametrize("told", ["Noisy here is loud.", "It leaves L-O-U-D.", "That's LOUDER."])
+def test_what_is_left_of_the_answer_is_a_leak(page: Page, told: str) -> None:
+    cloud(page).replies(say(told), say("Take a letter off.")).turn("fodder")
+
+    assert page.last["text"] == "Take a letter off."
+    assert "what is left once letters come off" in page.prompt()
+
+
+def test_a_second_naming_of_what_is_left_gets_the_fallback(page: Page) -> None:
+    cloud(page, left="PART").replies(say("A part."), say("PART")).turn("fodder")
+    assert page.last["text"] == FALLBACKS[1]  # the first has "part" in it
+
+
+def test_what_is_left_can_be_said_once_they_typed_it(page: Page) -> None:
+    cloud(page).replies(say("Yes: noisy is loud.")).say("is noisy loud?")
+    assert page.last["text"] == "Yes: noisy is loud."
+
+    page.replies(say("So loud needs a C: CLOUD."), say("Now add the carbon.")).say("then what?")
+    assert page.last["text"] == "Now add the carbon."  # the answer is still a secret
+
+
+def test_what_is_left_can_be_said_once_they_typed_the_answer(page: Page) -> None:
+    text = "Then what would be left is LOUD."
+    cloud(page).replies(say(text)).say("why might it be cloud?")
+    assert not page.state["finished"]  # they only asked
+    assert page.last["text"] == text
+
+
+def test_one_letter_left_over_is_a_fair_hint(page: Page) -> None:
+    cloud(page, left="I").replies(say("I would look at the end.")).turn("fodder")
+    assert page.last["text"] == "I would look at the end."
+
+
+def test_what_is_left_can_be_said_once_the_answer_is_out(page: Page) -> None:
+    text = "CLOUD without C is LOUD."
+    assert cloud(page).replies(say(text)).guess("cloud").last["text"] == text
+
+    assert cloud(page).replies(say(text)).turn("reveal").last["text"] == text
+    assert not page.session.typed("CLOUD")
+
+
+def test_what_is_left_is_no_secret_if_the_clue_prints_it(page: Page) -> None:
+    cloud(page, clue="Haze losing carbon is loud").replies(say("'Loud' says it.")).turn("fodder")
+    assert page.last["text"] == "'Loud' says it."
+
+
+def test_a_small_word_left_over_counts_only_when_it_stands_out(page: Page) -> None:
+    cloud(page, left="ARE").replies(say("There are three parts.")).turn("fodder")
+    assert page.last["text"] == "There are three parts."
+
+    for told in ("It leaves ARE.", "It leaves 'are'.", "It leaves A-R-E."):
+        page.replies(say(told), say("Think again.")).say("what is left?")
+        assert page.last["text"] == "Think again."
+
+
+def test_an_unproven_parse_keeps_only_the_answer_back(page: Page) -> None:
+    cloud(page).session.known = False
+    page.replies(say("Perhaps noisy is loud.")).say("what is noisy?")
+    assert page.last["text"] == "Perhaps noisy is loud."
+
+
+def test_a_clue_they_left_stays_secret_when_its_remainder_is_an_answer(page: Page) -> None:
+    left = cloud(page).session
+    page.practice()
+    worksheet = page.session.worksheet
+    assert worksheet
+    page.session.worksheet = worksheet.model_copy(update={"answer": "LOUD"})
+    page.session.finish()
+
+    assert page.chat.unsolved() == [left]
+    assert not page.chat.gives_away("The answer was LOUD.")
+    assert page.chat.gives_away("The other was CLOUD.")
 
 
 # --- the user's own clue ---

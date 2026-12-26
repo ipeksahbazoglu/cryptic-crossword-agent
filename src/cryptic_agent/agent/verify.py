@@ -24,6 +24,11 @@ The model's own confidence is never enough. An answer is CONFIRMED only when:
     known container indicator stands between them with only link words around, and the
     clue explains no other answer as a container or a charade, even on loose evidence,
     nor by its own letters as tier 0 would (container.py),
+  - if a deletion takes letters off the answer itself, and the clue describes what is left
+    (CLOUD without C is LOUD): it is the only step, that is how the whole clue reads on
+    strict evidence, and the clue explains no other answer by a deletion either way
+    round, a container, a charade or its own letters (takeaway.py). Only there may "can"
+    and "still" be link words,
   - and the model itself is not unsure.
 Otherwise it is PENCILLED (fits, but not proven) or UNSURE (doesn't even fit).
 
@@ -64,6 +69,12 @@ from cryptic_agent.agent.container import (
     is_container_indicator,
     letter_rivals,
 )
+from cryptic_agent.agent.takeaway import (
+    Takeaway,
+    find_takeaways,
+    is_remainder_link,
+    takeaway_rivals,
+)
 from cryptic_agent.agent.worksheet import Worksheet, WorksheetStep
 from cryptic_agent.lexicon.store import Lexicon
 from cryptic_agent.models import normalize_answer, normalize_phrase
@@ -92,6 +103,8 @@ class Verdict(BaseModel):
     answer: str
     status: Status
     checks: list[Check]
+    # What the answer becomes when a takeaway's letters go (LOUD for CLOUD): nearly the answer.
+    remainders: tuple[str, ...] = ()
 
     def failed(self) -> list[Check]:
         return [c for c in self.checks if c.passed is False]
@@ -250,6 +263,34 @@ def _check_step(
     return Check(name=name, passed=None, detail="can't be checked by code yet")
 
 
+def _other_explanations(
+    clue: str,
+    enumeration: str,
+    dictionary: Dictionary,
+    lexicon: Lexicon,
+    *,
+    pattern: str | None,
+    exclude_urls: Collection[str],
+) -> set[str]:
+    """Every answer the clue explains as a charade or container on loose evidence, or by its
+    own letters."""
+    found = letter_rivals(
+        clue, enumeration, dictionary, lexicon, pattern=pattern, exclude_urls=exclude_urls
+    )
+    for find in (find_charades, find_containers):
+        explained = find(
+            clue,
+            enumeration,
+            dictionary,
+            lexicon,
+            strict=False,
+            pattern=pattern,
+            exclude_urls=exclude_urls,
+        )
+        found |= {e.answer for e in explained}
+    return found
+
+
 def _synonym_problems(
     mechanism: Literal["charade", "container"],
     worksheet: Worksheet,
@@ -293,9 +334,12 @@ def _synonym_problems(
     if len(worksheet.definitions) != 1 or not in_place:
         problems.append(f"not one definition, then {order} and link words")
 
-    found: set[str] = set()
-    for find in (find_charades, find_containers) if mechanism == "container" else (find_charades,):
-        explained = find(
+    if mechanism == "container":
+        found = _other_explanations(
+            clue, enumeration, dictionary, lexicon, pattern=pattern, exclude_urls=exclude_urls
+        )
+    else:
+        charades = find_charades(
             clue,
             enumeration,
             dictionary,
@@ -304,14 +348,47 @@ def _synonym_problems(
             pattern=pattern,
             exclude_urls=exclude_urls,
         )
-        found |= {e.answer for e in explained}
-    if mechanism == "container":
-        found |= letter_rivals(
-            clue, enumeration, dictionary, lexicon, pattern=pattern, exclude_urls=exclude_urls
-        )
+        found = {c.answer for c in charades}
     if rivals := sorted(found - {normalize_answer(worksheet.answer)}):
         problems.append(f"the clue also explains {', '.join(rivals[:5])}")
     return problems
+
+
+def _takeaways(
+    worksheet: Worksheet,
+    clue: str,
+    enumeration: str,
+    dictionary: Dictionary,
+    lexicon: Lexicon | None,
+    pattern: str | None,
+    exclude_urls: Collection[str],
+) -> list[Takeaway]:
+    """The answer - removed = remainder readings this worksheet states, if the clue has any:
+    more than one if the clue's words can stand for different letters."""
+    if lexicon is None or len(worksheet.definitions) != 1 or len(worksheet.wordplay) != 1:
+        return []
+    [definition], [step] = worksheet.definitions, worksheet.wordplay
+    answer = normalize_answer(worksheet.answer)
+    if step.mechanism != "deletion" or normalize_answer(step.produces) != answer:
+        return []
+    used = step.fodder + (step.indicator or "")
+    if _symbols(used) or any(c.isdigit() for c in used):
+        return []  # as for every other step: no evidence accounts for a sign or number
+    stated = (answer, normalize_phrase(definition.text), normalize_phrase(step.indicator or ""))
+    found: list[Takeaway] = []
+    for t in find_takeaways(
+        clue, enumeration, dictionary, lexicon, pattern=pattern, exclude_urls=exclude_urls
+    ):
+        parts = (t.removed.text, t.remainder.text)
+        if stated == (
+            t.answer,
+            normalize_phrase(t.definition.text),
+            normalize_phrase(t.indicator),
+        ) and normalize_phrase(step.fodder) in {
+            normalize_phrase(" ".join(p)) for p in (parts, parts[::-1])
+        }:
+            found.append(t)
+    return found
 
 
 def _outcomes(step: WorksheetStep, fodder: str, *, scattered: bool = False) -> set[str]:
@@ -441,6 +518,16 @@ def verify(
             ):
                 check = check.model_copy(update={"passed": False, "detail": "changes nothing"})
         step_checks.append(check)
+    takeaways: list[Takeaway] = []
+    if step_checks and step_checks[0].passed is None:
+        takeaways = _takeaways(
+            worksheet, clue, enumeration, dictionary, lexicon, pattern, exclude_urls
+        )
+    takeaway = takeaways[0] if takeaways else None
+    if takeaway:
+        gone, left = takeaway.removed, takeaway.remainder
+        detail = f"without {gone.letters} ({gone.text}) it is {left.letters} ({left.text})"
+        step_checks = [step_checks[0].model_copy(update={"passed": True, "detail": detail})]
     checks.extend(step_checks)
 
     # The answer is built from the steps nothing later works on.
@@ -483,7 +570,9 @@ def verify(
     missing = sorted((in_clue - in_roles).elements())
     reused = [] if and_lit else sorted((in_roles - in_clue).elements())
     # A leftover word the worksheet calls a link must really be one: "a", "for", "in"...
-    not_links = [w for w in worksheet.link_words if not is_link(w)]
+    # A takeaway has already placed every word, so its own links ("can", "still") count.
+    is_real_link = is_remainder_link if takeaway else is_link
+    not_links = [w for w in worksheet.link_words if not all(map(is_real_link, w.split()))]
     problems = (
         [f"unexplained: {missing}"] * bool(missing)
         + [f"used more often than it appears: {reused}"] * bool(reused)
@@ -503,7 +592,7 @@ def verify(
     others = sorted(
         {w for i in verified for w in _other_words(steps[i], fodders[i], answer, dictionary)}
     )
-    synonyms = any(s.mechanism in ("charade", "container") for s in steps)
+    synonyms = bool(takeaway) or any(s.mechanism in ("charade", "container") for s in steps)
     for mechanism in ("charade", "container"):
         if all(s.mechanism != mechanism for s in steps):
             continue
@@ -525,6 +614,23 @@ def verify(
                 detail="; ".join(problems) or "every part supported, no rival answer",
             )
         )
+    if takeaway and lexicon is not None:
+        found = takeaway_rivals(
+            clue, enumeration, dictionary, lexicon, pattern=pattern, exclude_urls=exclude_urls
+        )
+        found |= _other_explanations(
+            clue, enumeration, dictionary, lexicon, pattern=pattern, exclude_urls=exclude_urls
+        )
+        rivals = sorted(found - {answer})
+        checks.append(
+            Check(
+                name="deletion is certain",
+                passed=None if rivals else True,
+                detail=f"the clue also explains {', '.join(rivals[:5])}"
+                if rivals
+                else "every part supported, no rival answer",
+            )
+        )
     # Mechanics prove letters, not meaning: "Star back for planet" is RATS, and another
     # mechanism may make another word of the same clue. Past clues only: with the
     # thesaurus, "Clear" broke a tie for TERSE (RESET) and "tub" was SPONGE (BREATH).
@@ -543,7 +649,12 @@ def verify(
         )
     )
 
-    return Verdict(answer=answer, status=_status(worksheet, checks, step_checks), checks=checks)
+    return Verdict(
+        answer=answer,
+        status=_status(worksheet, checks, step_checks),
+        checks=checks,
+        remainders=tuple(sorted({t.remainder.letters for t in takeaways})),
+    )
 
 
 def _status(worksheet: Worksheet, checks: list[Check], step_checks: list[Check]) -> Status:
