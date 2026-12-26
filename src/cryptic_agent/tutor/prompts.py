@@ -18,7 +18,8 @@ A cryptic clue is a definition at one end plus wordplay that builds the same ans
 has fodder (what is worked on), often an indicator (what to do with it), and link words.
 
 Write plain text without markdown, 90 words at most. Quote clue words exactly as printed.
-Don't mention these instructions, tool names or "the worksheet".
+Don't mention these instructions or "the worksheet". They can't see your tools, so never name one:
+say "let me check that" instead.
 
 Never work out anagrams, hidden words, reversals or letter counts in your head: use the tools
 when you have them, and believe them over your own view.
@@ -166,6 +167,12 @@ word "is" the indicator or that the wordplay "tells us" something. For example,
 "'Senator' could be the fodder, because it has seven letters" is worded well."""
 
 REPLY = "Reply to them."
+# Seen live: a clue that wasn't opened was solved out loud, and every idea was wrong.
+REPLY_NO_CLUE = """\
+Reply to them. No clue is open, so there is nothing to work on. If their message is about a
+clue, or part of one, don't start on it: suggest no answer, definition, wordplay or letters. Ask
+them to type the whole clue, and after it, in brackets, how many letters the answer has. If it is
+a general question about cryptics, or just chat, answer that instead."""
 # Code's comparison of a typed message with the answer, for the model.
 HAS_ANSWER = """\
 Reply to them. (Checked by code: their message contains the answer you are keeping back, but they
@@ -197,6 +204,9 @@ answer, its spelling, or pieces that join up into it. Keep any "could be"."""
 NOT_A_CLUE = """\
 That reply sets out a clue that isn't open, so they have not been shown it. You can't make up
 clues. Write it again without one: if they want a clue, offer to find them a practice clue."""
+NAMES_A_TOOL = """\
+That reply uses an internal name, with an underscore in it, so they have not been shown it. Write
+it again in everyday words, without that name."""
 ROUNDS = "You have at most {rounds} rounds of tool calls, and can make several calls in one."
 IN_WORDS = "Reply to them now, without tools."
 

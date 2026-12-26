@@ -89,6 +89,7 @@ from cryptic_agent.tutor.typed import (
     presented_clues,
     says_length,
     split_length,
+    typed_clue,
 )
 
 logger = logging.getLogger(__name__)
@@ -161,6 +162,7 @@ PROGRESS = {
     "verify_parse": "checking the whole parse…",
 }
 SOLVING = "solving…"
+INTERNAL_NAME = re.compile(r"[a-z]{3,}_[a-z]{3,}")  # verify_parse, but not the gaps in t_e_s_n
 
 GREETING = (
     "Hello! I help with cryptic crossword clues. Ask me for a practice clue, or type one of your "
@@ -200,6 +202,7 @@ NO_CLUE_OF_MINE = (
     "I shouldn't make up clues myself: they'd be unfair ones. I do have proper ones, though. "
     "Just say when you'd like one."
 )
+LOST = "Sorry, I lost my thread there. Could you put that to me another way?"
 # Whatever the answer is, one of these doesn't contain it (PART is in the first).
 FALLBACKS = (
     "I can't find a way to say that without giving the answer away. Try asking me about one "
@@ -824,7 +827,8 @@ class Tutor:
                 _shown(chat.session, action, chat.history[-1]["content"])
 
     def _read(self, chat: Conversation, text: str) -> list["Want"]:
-        """What the message asks for, as steps for `_Doing`. [] when it is just talk."""
+        """What the message asks for, as steps for `_Doing`. [] when it is just talk. A clue typed
+        with its length is opened whatever the model says."""
         session = chat.session
         wants = ["practice_clue", "own_clue", "progress", "talk"]
         parts = session.options() if session else []
@@ -843,6 +847,7 @@ class Tutor:
             *chat.history[-READ_BACK:],
             {"role": "user", "content": text},
         ]
+        steps: list[Want] = []
         try:
             reply = self.llm.complete(
                 messages,
@@ -852,13 +857,16 @@ class Tutor:
             )
             steps = Reading.model_validate_json(reply.content).steps
         except (StructuredOutputError, ValidationError) as exc:
-            logger.warning("couldn't read the message, so just replying: %s", exc)
-            return []
-        chat.cost = reply.usage.total_tokens
-        logger.info("read: %d tokens, %s", chat.cost, [s.want for s in steps])
+            logger.warning("couldn't read the message, so going by its words: %s", exc)
+        else:
+            chat.cost = reply.usage.total_tokens
+            logger.info("read: %d tokens, %s", chat.cost, [s.want for s in steps])
         opening = any(s.want == "own_clue" for s in steps)
         if not opening and (found := next((s for s in steps if _is_own(s, session, text)), None)):
             found.want, opening = "own_clue", True
+        if not any(_opens(s, chat.said, text) for s in steps):
+            steps = _with_typed_clue(steps, session, text)
+            opening = any(s.want == "own_clue" for s in steps)
         # A part without a name is no request for one.
         steps = [s for s in steps if s.want != "show_part" or s.part]
         # A clue in the same message can have letters, even with none open now.
@@ -946,7 +954,8 @@ class Tutor:
             text = words()
             if problem := self._problem(chat, text):
                 logger.warning("the second wording was no better: showing the fallback")
-                safe = FALLBACKS if problem == prompts.REWORD else (NO_CLUE_OF_MINE, *FALLBACKS)
+                first = {prompts.NOT_A_CLUE: (NO_CLUE_OF_MINE,), prompts.NAMES_A_TOOL: (LOST,)}
+                safe = (*first.get(problem, ()), *FALLBACKS)
                 text = next((f for f in safe if not chat.gives_away(f)), FALLBACKS[-1])
         if session:
             session.replies.append(text)
@@ -959,6 +968,8 @@ class Tutor:
         """What the model must put right before this reply can be shown; "" if nothing."""
         if chat.gives_away(text):
             return prompts.REWORD
+        if INTERNAL_NAME.search(text):
+            return prompts.NAMES_A_TOOL
         clues = [s.clue for s in chat.clues] + [c.clue for c in practice_clues()]
         typed = [*chat.loose, *(text for s in chat.clues for text in s.said)]
         # Typed before the first clue, and still talked about.
@@ -1091,9 +1102,43 @@ def _is_own(step: Want, session: Session | None, text: str) -> bool:
     length, rest = as_enumeration(step.length) or pasted, outside(clue, text)
     if rest is None or not re.match(ENUMERATION, length, re.ASCII):
         return False
+    return not _shares_words(clue, session) and says_length(length, step.pattern, rest)
+
+
+def _shares_words(clue: str, session: Session | None) -> bool:
     now = {*normalize_phrase(session.clue).split()} if session else set()
-    shared = now & {*normalize_phrase(clue).split()} - LINK_WORDS
-    return not shared and says_length(length, step.pattern, rest)
+    return bool(now & {*normalize_phrase(clue).split()} - LINK_WORDS)
+
+
+def _opens(step: Want, said: Sequence[str], text: str) -> bool:
+    """Whether this step can open a clue: one of ours, or one they did type. Without a length,
+    a clue in this very message can't, but one from an earlier message may be a clue they left."""
+    if step.want != "own_clue":
+        return step.want == "practice_clue"
+    clue, pasted = split_length(step.clue)
+    if outside(clue, text) is not None:
+        return bool(as_enumeration(step.length) or pasted)
+    return any(outside(clue, earlier) is not None for earlier in said)
+
+
+def _with_typed_clue(steps: list[Want], session: Session | None, text: str) -> list[Want]:
+    """The steps, with one that opens the clue in this message, if code can see one there.
+    Seen live: a clue and its length were read as just talk, and then solved out loud."""
+    guesses = [s for s in steps if s.want == "submit_guess"]
+    about = [session.answer, *(normalize_phrase(s.word) for s in guesses)] if session else None
+    found = typed_clue(text, about)
+    if not found:
+        return steps
+    before, clue, length, after = found
+    lengths = enumeration_lengths(length)
+    if _shares_words(clue, session) or not 0 < sum(lengths) <= MAX_LETTERS:  # "(2024)"
+        return steps
+    own = next((s for s in steps if s.want == "own_clue"), Want(want="own_clue"))
+    own.clue, own.length = clue, length
+    if re.fullmatch(r"[\d ]*", normalize_phrase(before + after)):
+        return [own]  # nothing else was typed, so nothing else was asked for
+    first = [s for s in guesses if mentions(normalize_answer(s.word), before)]
+    return [*first, own, *(s for s in steps if s is not own and s not in first)]
 
 
 class Reading(BaseModel):
@@ -1356,7 +1401,9 @@ def _has_piece(piece: str, text: str) -> bool:
 
 def _instruction(session: Session | None, text: str) -> str:
     """The instruction for a message that is just talk, with what code knows about it."""
-    if session is None or session.finished or not session.answer or session.ruled_out:
+    if session is None:
+        return prompts.REPLY_NO_CLUE
+    if session.finished or not session.answer or session.ruled_out:
         return prompts.REPLY
     if mentions(session.answer, text):
         return prompts.HAS_ANSWER
