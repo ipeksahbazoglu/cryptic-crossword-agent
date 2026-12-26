@@ -214,6 +214,10 @@ def test_a_rival_made_of_the_clues_own_letters_blocks() -> None:
     assert status(["LOUD"]) == "confirmed"
     assert status(["LOUD", "TALES"]) == "pencilled"
 
+    # Nor may tier 0 take TALES, as if it were the only answer.
+    lexicon = lore(past={"slate": ["ALOUD"], "noisy": ["LOUD", "TALES"]})
+    assert solve_by_code(fast_pass(clue, "5", words, lexicon), words, lexicon) is None
+
 
 def test_the_enumeration_settles_which_end_is_the_definition() -> None:
     # Four letters: LOUD, noisy, by the usual deletion. Never confirmed as a takeaway.
