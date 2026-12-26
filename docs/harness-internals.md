@@ -197,15 +197,15 @@ return result(*first) or an empty result, with the error
 
 ### Tier 0: `solve_by_code()` (`agent/assemble.py`)
 
-For each strong candidate, code writes the worksheet itself, but only if there's a recognised indicator and every leftover word is a genuine link word such as "for" or "in". It adds any charades and containers found (section 8), and runs `verify()` on each.
+For each strong candidate, code writes the worksheet itself, but only if there's a recognised indicator and every leftover word is a genuine link word such as "for" or "in". It adds any charades, containers and takeaways found (section 8), and runs `verify()` on each.
 
 ```python
-if len(confirmed) == 1 and contained <= confirmed.keys():
+if len(confirmed) == 1 and blocking <= confirmed.keys():
     return next(iter(confirmed.values()))
 return None
 ```
 
-This is the most important line in tier 0. If **two** answers can both be proven, code doesn't pick the first or the better supported. Ambiguity goes to the LLM. `contained` holds the answers found as containers. If `verify()` refused one of them because of a rival, the rival mustn't be left looking like the only answer, so code declines then too.
+This is the most important line in tier 0. If **two** answers can both be proven, code doesn't pick the first or the better supported. Ambiguity goes to the LLM. `blocking` holds the answers found as containers or takeaways. If `verify()` refused one of them because of a rival, the rival mustn't be left looking like the only answer, so code declines then too.
 
 The whole solve of "Senator arranged crime", fast pass included, took about 70 ms and 0 tokens on this Mac.
 
@@ -363,7 +363,7 @@ This is the longest file and the one to know best. It takes a worksheet and a cl
 | wordplay: ... | one check per step, below |
 | wordplay builds the answer | the pieces join up into the answer |
 | every word has a role | word counting, below |
-| charade is certain, container is certain | only if there's a charade or a container |
+| charade, container or deletion is certain | only if there's a charade, a container or a takeaway |
 | definition means the answer | a past clue links **every** definition to this answer |
 
 ### Checking each kind of wordplay (`_check_step`)
@@ -374,7 +374,7 @@ This is the longest file and the one to know best. It takes a worksheet and a cl
 | hidden word | inside the fodder either way round, and not just whole words of it | True / False |
 | acrostic, alternation | `produces` equals one of the two selections | True / False |
 | reversal | True if it reverses words of the clue | True / None |
-| deletion | True for removed end letters, or one word taken from another | True / None |
+| deletion | True for removed end letters, one word taken from another, or a takeaway (below) | True / None |
 | charade | True if past clues or abbreviations supply the parts | True / None |
 | container | True if past clues or abbreviations supply both parts, one fits inside the other, and the indicator is a known container one | True / None |
 | homophone, other | no code for these yet | None |
@@ -453,6 +453,16 @@ The search for rivals is wider than for a charade. Containers, charades and answ
 ```
 
 A container is checked only when it is the single step, with both parts in its fodder ("Cat nothing"). Inside a longer chain of wordplay it stays unchecked, and so does the answer.
+
+### Takeaways (`agent/takeaway.py`)
+
+Some clues take letters off the answer and describe what is left. "Haze losing carbon is noisy (5)" is CLOUD: without C it is LOUD. The wordplay doesn't build the answer, so the worksheet uses one deletion step that produces the whole answer, with the fodder "carbon noisy".
+
+Strict evidence means past clues for the definition **and** for the remainder, `accepted_letters` for what is removed, and an indicator that past clues used mostly for deletions, at least 10 times. A lower limit gave right answers with wrong explanations. So did "short" and "mostly", which don't name the letters that go, so they never count. The clue must read in the order definition, indicator, removed, remainder. "Can" and "still" may be left over just before the remainder ("can still be noisy"), and nowhere else.
+
+A rival can be any other deletion, in any order. That includes the usual kind, where the answer is what is left of a longer word. Containers, charades and the clue's own letters count too.
+
+`verify()` doesn't take the worksheet apart: it runs the same strict search as tier 0 and asks whether the worksheet states a reading that search found.
 
 ### From checks to a status (`_status`)
 
@@ -646,7 +656,8 @@ Sections 9 and 10 describe the tutor after this change. #33 didn't change how th
 1. **The tutor can misread you.** The reading must be one of the allowed wants, but it can be the wrong one, and a wrong one can give a hint you didn't ask for. Only the reveal is checked with a question.
 2. **No total budget.** Rounds are limited, but nothing caps the tokens, requests or time for one clue. One hard clue can use 14 of the day's 100 requests.
 3. **Some containers can't be confirmed.** A container inside a longer chain, or with a split indicator ("put A in B"), stays pencilled. A rival with a split indicator isn't looked for either: that check blocked 2 or 3 right answers of 82 and no wrong one.
-4. **Tier 2's submission isn't in strict mode.** Tool arguments are checked only after they arrive, so a malformed worksheet costs a round.
+4. **Most deletions from the answer can't be confirmed.** Only one order of the clue is accepted, and "endless" or "headless", which name no letter, are not.
+5. **Tier 2's submission isn't in strict mode.** Tool arguments are checked only after they arrive, so a malformed worksheet costs a round.
 
 ## 13. See it for yourself
 

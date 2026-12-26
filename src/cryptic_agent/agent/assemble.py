@@ -1,18 +1,18 @@
-"""Tier 0: solve a clue with code alone, when the fast pass, a charade or a container explains it.
+"""Tier 0: solve a clue with code alone, when its letters or strict evidence explain it.
 
 If the fast pass found a STRONG candidate (a definition at one end, wordplay from
 separate words), code can often write the whole worksheet itself. That costs no
 tokens, so it is tried first, under rules that keep it from being over-confident:
 
   - the wordplay must have a recognised indicator next to it (a charade has none:
-    every part needs strict evidence instead, see charade.py; a container needs both,
-    see container.py),
+    every part needs strict evidence instead, see charade.py; a container and a
+    takeaway need both, see container.py and takeaway.py),
   - every remaining clue word must be a genuine link word ("a", "for", "in", ...),
   - the worksheet must pass the same verify() as any model-written one,
   - and exactly one answer may survive: if two different answers can both be
     assembled and verified, code does not guess; the clue goes to the model. A
-    container counts as an answer even when verify() refuses it for having a rival:
-    otherwise the rival would be left looking like the only answer.
+    container or takeaway counts as an answer even when verify() refuses it for having
+    a rival: otherwise the rival would be left looking like the only answer.
 """
 
 from collections.abc import Collection
@@ -20,6 +20,7 @@ from collections.abc import Collection
 from cryptic_agent.agent.charade import Charade, charade_words, find_charades, letter_parses
 from cryptic_agent.agent.container import Container, find_containers
 from cryptic_agent.agent.fastpass import Candidate, FastPass, clue_words
+from cryptic_agent.agent.takeaway import Takeaway, find_takeaways
 from cryptic_agent.agent.verify import Verdict, verify
 from cryptic_agent.agent.worksheet import Worksheet, WorksheetDefinition, WorksheetStep
 from cryptic_agent.lexicon.store import Lexicon
@@ -65,7 +66,7 @@ def _worksheets(candidate: Candidate, words: list[str]) -> list[Worksheet]:
     ]
 
 
-def _parts_worksheet(found: Charade | Container, words: list[str]) -> Worksheet:
+def _parts_worksheet(found: Charade | Container | Takeaway, words: list[str]) -> Worksheet:
     span = found.definition.span
     if isinstance(found, Container):
         steps = [
@@ -76,6 +77,19 @@ def _parts_worksheet(found: Charade | Container, words: list[str]) -> Worksheet:
                 produces=found.answer,
                 explanation=f"{found.inner.letters} ({found.inner.text!r}) inside "
                 f"{found.outer.letters} ({found.outer.text!r}), indicated by {found.indicator!r}",
+            )
+        ]
+    elif isinstance(found, Takeaway):
+        # The remainder's letters are left out: they all but give the answer to a tutor's user.
+        steps = [
+            WorksheetStep(
+                mechanism="deletion",
+                indicator=found.indicator,
+                fodder=f"{found.removed.text} {found.remainder.text}",
+                produces=found.answer,
+                explanation=f"the answer without {found.removed.letters} "
+                f"({found.removed.text!r}) means {found.remainder.text!r}, "
+                f"indicated by {found.indicator!r}",
             )
         ]
     else:
@@ -127,6 +141,15 @@ def solve_by_code(
             exclude_urls=exclude_urls,
         )
         sheets += [_parts_worksheet(e, charade_words(found.clue)) for e in explained]
+    takeaways = find_takeaways(
+        found.clue,
+        found.enumeration,
+        dictionary,
+        lexicon,
+        pattern=pattern,
+        exclude_urls=exclude_urls,
+    )
+    sheets += [_parts_worksheet(t, charade_words(found.clue)) for t in takeaways]
     for sheet in sheets:
         verdict = verify(
             sheet,
@@ -139,7 +162,7 @@ def solve_by_code(
         )
         if verdict.status == "confirmed":
             confirmed.setdefault(verdict.answer, (sheet, verdict))
-    contained = {s.answer for s in sheets if s.wordplay[0].mechanism == "container"}
-    if len(confirmed) == 1 and contained <= confirmed.keys():
+    blocking = {s.answer for s in sheets if s.wordplay[0].mechanism in ("container", "deletion")}
+    if len(confirmed) == 1 and blocking <= confirmed.keys():
         return next(iter(confirmed.values()))
     return None  # nothing assembled, or ambiguous: let the model decide

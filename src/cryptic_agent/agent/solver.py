@@ -99,7 +99,10 @@ answers in alternatives. A step can work on an earlier step's letters: give thos
 letters as its fodder. For a deletion, the fodder is the word and then the word
 taken out of it ("documentaries aim"); put connecting words in link_words. For a
 container, use one step: the fodder is both parts' clue words without the indicator
-("cat nothing"), and it produces the whole answer."""
+("cat nothing"), and it produces the whole answer. If letters come off the answer
+itself and the clue describes what is left ("Haze losing carbon is noisy": CLOUD less C
+is LOUD), use one deletion step: the fodder is those clue words ("carbon noisy"), and it
+produces the whole answer."""
 
 WORKSHEET_PROMPT = "Now fill in the worksheet for your final answer. " + WORKSHEET_GUIDE
 
