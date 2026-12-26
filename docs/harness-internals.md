@@ -523,9 +523,11 @@ A `Conversation` is one chat. It holds many clues, and each clue is a `Session`.
 
 ### A typed message: read, do, reply (`_do`)
 
-**1. `_read()` finds out what you want.** It is a small LLM call with a strict schema, on low effort. It sees the clue and the last 4 messages, and returns steps such as `{"want": "practice_clue"}` or `{"want": "submit_guess", "word": "marbles"}`. The schema is built for the moment, so with no clue open there is no `submit_guess`. If the call returns something unusable, the message is treated as just talk.
+**1. `_read()` finds out what you want.** It is a small LLM call with a strict schema, on low effort. It sees the clue and the last 4 messages, and returns steps such as `{"want": "practice_clue"}` or `{"want": "submit_guess", "word": "marbles"}`. The schema is built for the moment, so with no clue open there is no `submit_guess`. If the call returns something unusable, the message is treated as just talk, unless code sees a clue in it.
 
-Code corrects one kind of misreading. Live, "Cat eating nothing in jacket, 4 letters" was twice read as `show_part`, with the clue and its length filled in. So `_is_own()` looks at every step: if it holds a clue that you typed in this message, with its length, the step becomes `own_clue`, whatever it was called. A clue that shares a word with the open one doesn't count, since "is muddled rambles an anagram? 7 letters" is just talk. A `show_part` that names no part is dropped.
+Code corrects two kinds of misreading. Live, "Cat eating nothing in jacket, 4 letters" was twice read as `show_part`, with the clue and its length filled in. So `_is_own()` looks at every step: if it holds a clue that you typed in this message, with its length, the step becomes `own_clue`, whatever it was called. A clue that shares a word with the open one doesn't count, since "is muddled rambles an anagram? 7 letters" is just talk. A `show_part` that names no part is dropped.
+
+The other: a bare clue ending in "(5)" was read as `talk`, with nothing copied out, so there was no step to look at. If no step can open a clue, `typed_clue()` looks for one in your own words: something ending in "(5)" at the end of a line or a quotation, without a lead-in such as "try this:" or a clue number. It isn't one if it is a guess ("NERO (4)"), if a question mark follows the length ("an anagram of rambles (7)?"), or if it shares a word with the open clue. ", 5 letters" is left to the LLM, because "I have a clue, 5 letters" looks the same to code.
 
 **2. `_Doing` carries the steps out.** This is plain code, with one method for each want:
 
@@ -604,7 +606,7 @@ One tool exists only here. **`verify_parse`** runs `verify()` on an explanation 
 
 `_completes_pieces()` also catches slow leaks. It remembers which building blocks earlier replies gave, and blocks the one that would complete the set.
 
-`_problem()` runs this check and a second one. `presented_clues()` finds anything set out like a clue, such as "... garden (6)", and blocks it unless it's a real one. An answer or a count with its length, such as "gives MARBLES (7)", isn't a clue.
+`_problem()` runs this check and two more. A reply that names a tool, such as `verify_parse`, is sent back. And `presented_clues()` finds anything set out like a clue, such as "... garden (6)", and blocks it unless it's a real one. An answer or a count with its length, such as "gives MARBLES (7)", isn't a clue.
 
 If a check fails, the LLM is told and gets **one** rewrite. That's checked too. If it also fails, you see a fixed sentence, chosen so that it doesn't contain the answer itself. The check leans towards blocking too much, because a needless rewrite costs little and a leaked answer spoils the clue.
 
