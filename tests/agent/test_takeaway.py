@@ -262,6 +262,74 @@ def test_the_worksheet_must_state_the_reading_code_found(ws: Worksheet) -> None:
     assert checked(ws).status == "pencilled"
 
 
+@pytest.mark.parametrize(
+    ("words", "enumeration", "known"),
+    [
+        pytest.param(["loucd"], "5", {}, id="the same letters elsewhere"),
+        pytest.param(["loc", "ud"], "3,2", {}, id="real only word by word"),
+        pytest.param(
+            ["loduc"],
+            "5",
+            {"past": {"noisy": ["LOUD", "LODU"]}},
+            id="another remainder",
+        ),
+        pytest.param(["bloud"], "5", {"thesaurus": {"carbon": ["B"]}}, id="other letters"),
+    ],
+)
+def test_removed_letters_that_fit_elsewhere_make_a_rival(
+    words: list[str], enumeration: str, known: dict[str, Any]
+) -> None:
+    # No definition links the rival: the lexicon may simply not know what it means.
+    both, lexicon = Dictionary(["cloud", *words]), lore(**known)
+
+    def status(pattern: str | None = None, dictionary: Dictionary = both) -> str:
+        return verify(
+            sheet(), CLUE, enumeration, dictionary, pattern=pattern, lexicon=lexicon
+        ).status
+
+    assert status() == "pencilled"
+    assert status(dictionary=Dictionary(["cloud"])) == "confirmed"
+    assert status(pattern="CL???") == "confirmed"  # the crossing letters settle it
+
+
+def test_a_rival_must_explain_the_words_on_both_sides_of_it() -> None:
+    # CLOUT headless is LOUT, from "carbon"; but then "losing" and "is noisy" both say nothing.
+    lexicon = lore(thesaurus={"haze": ["CLOUT"], "carbon": ["LOUT"]})
+
+    assert checked(sheet(), lexicon=lexicon).status == "confirmed"
+
+
+@pytest.mark.parametrize(
+    ("clue", "steps", "past"),
+    [
+        pytest.param(
+            "Haze losing carbon noisy",
+            [("charade", None, "losing carbon", "CLO"), ("charade", None, "noisy", "UT")],
+            {"losing carbon": ["CLO"], "noisy": ["UT", "LOUD"], "haze": ["CLOUT", "CLOUD"]},
+            id="charade: CLO + UT",
+        ),
+        pytest.param(
+            "Haze mine losing carbon noisy",
+            [("container", "losing", "mine carbon noisy", "CLOUT")],
+            {"mine": ["CT"], "carbon noisy": ["LOU"], "haze": ["CLOUT"], "haze mine": ["CLOUD"]},
+            id="container: C(LOU)T",
+        ),
+    ],
+)
+def test_a_supported_takeaway_blocks_other_mechanisms(
+    clue: str, steps: list[tuple[str, str | None, str, str]], past: Table
+) -> None:
+    keys = ("mechanism", "indicator", "fodder", "produces", "explanation")
+    wordplay = [dict(zip(keys, (*step, ""), strict=True)) for step in steps]
+    ws = sheet(answer="CLOUT", links=(), wordplay=wordplay)
+
+    def status(**signals: int) -> str:
+        return checked(ws, clue, lore(past=past, signals={"losing": signals})).status
+
+    assert status(container=10, deletion=9) == "confirmed"
+    assert status(container=10, deletion=10) == "pencilled"  # CLOUD less C is LOUD
+
+
 def test_a_rival_may_use_a_clue_word_as_it_is() -> None:
     # "Noisy" might be ARBON, a headless "carbon".
     words, lexicon = Dictionary(["cloud", "arbon"]), lore(thesaurus={"noisy": ["ARBON"]})
@@ -276,6 +344,7 @@ def test_the_strict_search_needs_every_part_in_order_and_from_past_clues() -> No
     assert set(found(CLUE)) == {"CLOUD"}
     assert found("When losing carbon is noisy haze") == []  # definition at the end
     assert found("Haze losing soot is noisy", thesaurus={"soot": ["C"]}) == []
+    assert found("The losing carbon noisy it", past={"it": ["CLOUD"]}) == []  # even a link word
     assert found("Haze is noisy losing carbon") == []
     assert found("Haze losing noisy carbon") == []
     assert found("Haze carbon losing noisy") == []
@@ -311,9 +380,11 @@ def test_the_indicator_must_be_the_one_code_found() -> None:
 
 
 def test_an_indicator_that_names_no_letters_is_not_enough() -> None:
-    lexicon = lore(signals={"short": {"deletion": 40}, "short of": {"deletion": 10}})
+    signals = {w: {"deletion": 40} for w in ("short", "short of", "leaves", "leaving", "ignored")}
+    lexicon = lore(signals=signals)
 
-    assert by_tier_0("Haze short carbon is noisy", lexicon) is None
+    for word in ("short", "leaves", "leaving", "ignored"):
+        assert by_tier_0(f"Haze {word} carbon is noisy", lexicon) is None
     assert by_tier_0("Haze short of carbon is noisy", lexicon) == "CLOUD"
 
 

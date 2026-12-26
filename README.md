@@ -174,8 +174,8 @@ Guardian cryptics, with no confirmed answer wrong in either.
 - **Not every mechanism can be checked by code yet.** Homophones and
   double definitions are solved but stay "pencilled", as do some deletions. So do
   charades (CAR + PET), containers (C(O)AT) and letters taken off the answer (CLOUD less
-  C is LOUD) unless past clues back every part and no
-  other answer fits; a container mixed with other wordplay is never confirmed.
+  C is LOUD) unless past clues back every part and code
+  finds no other answer; a container mixed with other wordplay is never confirmed.
 - **Older blog layouts.** The parser reads about 90% of Guardian posts from 2014
   on; earlier posts use layouts it does not handle.
 

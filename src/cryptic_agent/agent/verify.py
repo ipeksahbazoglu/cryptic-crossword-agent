@@ -26,9 +26,10 @@ The model's own confidence is never enough. An answer is CONFIRMED only when:
     nor by its own letters as tier 0 would (container.py),
   - if a deletion takes letters off the answer itself, and the clue describes what is left
     (CLOUD without C is LOUD): it is the only step, that is how the whole clue reads on
-    strict evidence, and the clue explains no other answer by a deletion either way
-    round, a container, a charade or its own letters (takeaway.py). Only there may "can"
-    and "still" be link words,
+    strict evidence, and no other answer is found: by a deletion either way round, a
+    container, a charade or the clue's own letters, nor any word with the removed letters
+    put back elsewhere (takeaway.py). Only there may "can" and "still" be link words,
+  - a charade or container has no rival that is such a takeaway on strict evidence,
   - and the model itself is not unsure.
 Otherwise it is PENCILLED (fits, but not proven) or UNSURE (doesn't even fit).
 
@@ -349,6 +350,11 @@ def _synonym_problems(
             exclude_urls=exclude_urls,
         )
         found = {c.answer for c in charades}
+    # On strict evidence only, as at tier 0: a loose search blocked 112 right answers of 260.
+    takeaways = find_takeaways(
+        clue, enumeration, dictionary, lexicon, pattern=pattern, exclude_urls=exclude_urls
+    )
+    found |= {t.answer for t in takeaways}
     if rivals := sorted(found - {normalize_answer(worksheet.answer)}):
         problems.append(f"the clue also explains {', '.join(rivals[:5])}")
     return problems

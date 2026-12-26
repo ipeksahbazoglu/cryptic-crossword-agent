@@ -458,9 +458,13 @@ A container is checked only when it is the single step, with both parts in its f
 
 Some clues take letters off the answer and describe what is left. "Haze losing carbon is noisy (5)" is CLOUD: without C it is LOUD. The wordplay doesn't build the answer, so the worksheet uses one deletion step that produces the whole answer, with the fodder "carbon noisy".
 
-Strict evidence means past clues for the definition **and** for the remainder, `accepted_letters` for what is removed, and an indicator that past clues used mostly for deletions, at least 10 times. A lower limit gave right answers with wrong explanations. So did "short" and "mostly", which don't name the letters that go, so they never count. The clue must read in the order definition, indicator, removed, remainder. "Can" and "still" may be left over just before the remainder ("can still be noisy"), and nowhere else.
+Strict evidence means past clues for the definition **and** for the remainder, `accepted_letters` for what is removed, and an indicator that past clues used mostly for deletions, at least 10 times. A lower limit gave right answers with wrong explanations. So did "short" and "mostly", which don't name the letters that go, so they never count. Nor do "leaves" and "leaving", because the letters that go come before them. The clue must read in the order definition, indicator, removed, remainder. "Can" and "still" may be left over just before the remainder ("can still be noisy"), and nowhere else.
 
 A rival can be any other deletion, in any order. That includes the usual kind, where the answer is what is left of a longer word. Containers, charades and the clue's own letters count too.
+
+One more kind of rival needs no definition at all. Nothing in "City losing left is centre (5)" says where the L comes out of the city: BASEL and BASLE both leave BASE. Past clues may only call one of them a city. So any dictionary word made by putting the removed letters back in another place, or in another remainder that past clues support, blocks the answer unless crossing letters rule it out.
+
+Code can still only see rivals that its word list and lexicon know. "No rival found" is not proof that no other answer fits.
 
 `verify()` doesn't take the worksheet apart: it runs the same strict search as tier 0 and asks whether the worksheet states a reading that search found.
 

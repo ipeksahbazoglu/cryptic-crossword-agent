@@ -36,15 +36,18 @@ from cryptic_agent.agent.fastpass import MAX_INDICATOR_WORDS, DefinitionHit, Spa
 from cryptic_agent.lexicon.store import Lexicon
 from cryptic_agent.models import enumeration_lengths, normalize_answer, normalize_phrase
 from cryptic_agent.tools.dictionary import Dictionary
+from cryptic_agent.tools.wordplay import check_answer, matches_pattern
 
 # Past clues. With 3, words like "going" (seen 5 times) made charades look like deletions:
 # the right answer, but the wrong explanation.
 MIN_INDICATOR_SUPPORT = 10
-# These take off an end or the middle, so the words after them don't name what goes: in
-# "short answer" the ANS is an abbreviation, not letters the answer is short of.
+# The words after these don't name what goes. Most take off an end or the middle: in "short
+# answer" the ANS is an abbreviation, not letters the answer is short of. "Ignored", "leaves"
+# and "leaving" follow the letters that go: "carbon leaves haze".
 UNNAMED = frozenset(
     {
         "after the first", "almost", "briefly", "cut", "endless", "endlessly", "heartless",
+        "ignored", "leaves", "leaving",
         "mostly", "nearly", "short", "topless",
     }
 )  # fmt: skip
@@ -160,7 +163,13 @@ def takeaway_rivals(
     exclude_urls: Collection[str] = (),
 ) -> set[str]:
     """Every answer the clue might explain by a deletion, whichever way it runs, on loose
-    evidence."""
+    evidence. Where the clue does read as a takeaway, any word made by putting the removed
+    letters back anywhere in what the remainder's words mean counts too, whatever it means
+    itself: nothing in "City losing left is centre" says where the L goes in BASE, so BASEL
+    and BASLE both fit, and the lexicon may know only one of them as a city.
+
+    shortcut: those remainders come from past clues only. With the thesaurus too, "productive"
+    gives ABLE and "power" SAY, so any clue with common words has a rival (SAYABLE)."""
     words = charade_words(clue)
     known = letters_by_span(words, lexicon, exclude_urls, strict=False)
     for i, word in enumerate(words):
@@ -179,6 +188,18 @@ def takeaway_rivals(
         for remainder in (whole[1:], whole[:-1]):  # "endless ...": no word for the letter
             longer.setdefault(remainder, set()).add((whole,))
 
+    letters_of = {" ".join(words[s.start : s.end]): letters for s, letters in known.items()}
+    put_back = {
+        left[:at] + removed + left[at:]
+        for t in find_takeaways(
+            clue, enumeration, dictionary, lexicon, pattern=pattern, exclude_urls=exclude_urls
+        )
+        for removed in letters_of[t.removed.text]
+        for left in accepted_answers(t.remainder.text, lexicon, exclude_urls)
+        if len(removed) + len(left) == length
+        for at in range(len(left) + 1)
+    }
+
     def one_indicator(rest: Span, parts: tuple[Span, ...]) -> bool:
         """Do the words the parts leave hold an indicator, and otherwise only links?"""
         gaps, at = [], rest.start
@@ -193,6 +214,11 @@ def takeaway_rivals(
         return any(gaps) and sum(not all(map(is_remainder_link, g)) for g in gaps) <= 1
 
     return {
+        word
+        for word in put_back
+        if check_answer(dictionary, word, enumeration).valid
+        and (not pattern or matches_pattern(word, pattern))
+    } | {
         hit.answer
         for hit, rest in definitions_for(
             words,
