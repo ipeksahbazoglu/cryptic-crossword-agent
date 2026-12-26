@@ -201,6 +201,10 @@ show that it is right."""
 REWORD = """\
 That reply gives the answer away, so they have not been shown it. Write it again without the
 answer, its spelling, or pieces that join up into it. Keep any "could be"."""
+REWORD_REMAINDER = """\
+That reply names what is left once letters come off the answer. That all but gives the answer
+away, so they have not been shown it. Write it again without that word, its spelling or the
+answer: say only which clue words describe what is left. Keep any "could be"."""
 NOT_A_CLUE = """\
 That reply sets out a clue that isn't open, so they have not been shown it. You can't make up
 clues. Write it again without one: if they want a clue, offer to find them a practice clue."""

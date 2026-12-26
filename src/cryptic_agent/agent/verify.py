@@ -103,6 +103,8 @@ class Verdict(BaseModel):
     answer: str
     status: Status
     checks: list[Check]
+    # What the answer becomes when a takeaway's letters go (LOUD for CLOUD): nearly the answer.
+    remainders: tuple[str, ...] = ()
 
     def failed(self) -> list[Check]:
         return [c for c in self.checks if c.passed is False]
@@ -352,7 +354,7 @@ def _synonym_problems(
     return problems
 
 
-def _takeaway(
+def _takeaways(
     worksheet: Worksheet,
     clue: str,
     enumeration: str,
@@ -360,18 +362,20 @@ def _takeaway(
     lexicon: Lexicon | None,
     pattern: str | None,
     exclude_urls: Collection[str],
-) -> Takeaway | None:
-    """The answer - removed = remainder reading this worksheet states, if the clue has it."""
+) -> list[Takeaway]:
+    """The answer - removed = remainder readings this worksheet states, if the clue has any:
+    more than one if the clue's words can stand for different letters."""
     if lexicon is None or len(worksheet.definitions) != 1 or len(worksheet.wordplay) != 1:
-        return None
+        return []
     [definition], [step] = worksheet.definitions, worksheet.wordplay
     answer = normalize_answer(worksheet.answer)
     if step.mechanism != "deletion" or normalize_answer(step.produces) != answer:
-        return None
+        return []
     used = step.fodder + (step.indicator or "")
     if _symbols(used) or any(c.isdigit() for c in used):
-        return None  # as for every other step: no evidence accounts for a sign or number
+        return []  # as for every other step: no evidence accounts for a sign or number
     stated = (answer, normalize_phrase(definition.text), normalize_phrase(step.indicator or ""))
+    found: list[Takeaway] = []
     for t in find_takeaways(
         clue, enumeration, dictionary, lexicon, pattern=pattern, exclude_urls=exclude_urls
     ):
@@ -383,8 +387,8 @@ def _takeaway(
         ) and normalize_phrase(step.fodder) in {
             normalize_phrase(" ".join(p)) for p in (parts, parts[::-1])
         }:
-            return t
-    return None
+            found.append(t)
+    return found
 
 
 def _outcomes(step: WorksheetStep, fodder: str, *, scattered: bool = False) -> set[str]:
@@ -514,11 +518,12 @@ def verify(
             ):
                 check = check.model_copy(update={"passed": False, "detail": "changes nothing"})
         step_checks.append(check)
-    takeaway = None
+    takeaways: list[Takeaway] = []
     if step_checks and step_checks[0].passed is None:
-        takeaway = _takeaway(
+        takeaways = _takeaways(
             worksheet, clue, enumeration, dictionary, lexicon, pattern, exclude_urls
         )
+    takeaway = takeaways[0] if takeaways else None
     if takeaway:
         gone, left = takeaway.removed, takeaway.remainder
         detail = f"without {gone.letters} ({gone.text}) it is {left.letters} ({left.text})"
@@ -644,7 +649,12 @@ def verify(
         )
     )
 
-    return Verdict(answer=answer, status=_status(worksheet, checks, step_checks), checks=checks)
+    return Verdict(
+        answer=answer,
+        status=_status(worksheet, checks, step_checks),
+        checks=checks,
+        remainders=tuple(sorted({t.remainder.letters for t in takeaways})),
+    )
 
 
 def _status(worksheet: Worksheet, checks: list[Check], step_checks: list[Check]) -> Status:

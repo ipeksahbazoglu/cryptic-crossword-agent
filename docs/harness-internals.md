@@ -606,6 +606,8 @@ One tool exists only here. **`verify_parse`** runs `verify()` on an explanation 
 
 `_completes_pieces()` also catches slow leaks. It remembers which building blocks earlier replies gave, and blocks the one that would complete the set.
 
+`tells_remainder()` covers clues where letters come off the answer (section 8). LOUD all but gives CLOUD away, so it is blocked in the same way, spelt out too. `verify()` puts the exact word in `Verdict.remainders`. It is no secret if the clue prints it, if you typed it, or once the answer is out.
+
 `_problem()` runs this check and two more. A reply that names a tool, such as `verify_parse`, is sent back. And `presented_clues()` finds anything set out like a clue, such as "... garden (6)", and blocks it unless it's a real one. An answer or a count with its length, such as "gives MARBLES (7)", isn't a clue.
 
 If a check fails, the LLM is told and gets **one** rewrite. That's checked too. If it also fails, you see a fixed sentence, chosen so that it doesn't contain the answer itself. The check leans towards blocking too much, because a needless rewrite costs little and a leaked answer spoils the clue.

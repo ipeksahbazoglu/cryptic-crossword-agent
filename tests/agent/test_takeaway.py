@@ -321,6 +321,14 @@ def test_a_definition_may_carry_an_s() -> None:
     assert by_tier_0("Haze's losing carbon noisy") == "CLOUD"
 
 
+def test_the_verdict_names_what_is_left_for_the_tutor_to_keep_back() -> None:
+    assert checked(sheet()).remainders == ("LOUD",)
+    assert checked(sheet(fodder="carbon")).remainders == ()
+
+    two = lore(past={"haze": ["CLOUD"], "noisy": ["LOUD", "CLOU"], "carbon": ["D"]})
+    assert checked(sheet(), lexicon=two).remainders == ("CLOU", "LOUD")
+
+
 def test_a_sign_or_number_is_never_accounted_for() -> None:
     assert checked(sheet("£ carbon noisy"), "Haze losing £ carbon is noisy").status == "pencilled"
     assert checked(sheet("100 noisy"), "Haze losing 100 is noisy").status == "pencilled"
