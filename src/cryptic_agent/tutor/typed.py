@@ -7,6 +7,7 @@ functions make sure that each of them really is in the user's own words.
 import re
 from collections.abc import Collection, Sequence
 
+from cryptic_agent.agent.charade import LINK_WORDS
 from cryptic_agent.models import enumeration_lengths, normalize_answer, normalize_phrase
 
 WORD = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
@@ -34,6 +35,13 @@ LENGTH_AT_END = re.compile(  # "(4)", "4 letters" or ", four letters"
     re.I,
 )
 
+QUOTED_AT_END = re.compile(  # an apostrophe inside a word closes nothing
+    r"[\"“«]([^\"“”«»]+)[\"”»]?$|(?<!\w)['‘]((?:[^'‘’]|(?<=\w)['’](?=\w))+)['’]?$"
+)
+CLUE_NUMBER = re.compile(  # "12.", "12a", "3 down", or "12" before a capital: not "50 men"
+    r"^\d{1,2}(?:(?:[ad]|\s*(?:ac|dn|across|down))\b[.:)]?|[.:)]|(?=\s+(?-i:[A-Z])))\s*", re.I
+)
+
 
 class InvalidInputError(ValueError):
     """The user asked for something that can't be done; the message is for them."""
@@ -57,6 +65,35 @@ def split_length(clue: str) -> tuple[str, str]:
     if not end or (end[3] and normalize_phrase(end[3]) not in NUMBERS):
         return clue, ""
     return clue[: end.start()], as_enumeration(end[1] or end[2] or end[3])
+
+
+def typed_clue(text: str, answers: Collection[str] | None) -> tuple[str, str, str, str] | None:
+    """The first clue a message sets out, '... (5)' at the end of a line or quotation: what
+    comes before it, the clue, its length and what comes after. Not a guess with its length,
+    nor a question that ends in one. answers: words it may be about, None when no clue is open.
+    '..., 5 letters' is left to the model: "I have a clue, 5 letters" looks the same."""
+    for m in ENUMERATED.finditer(text):
+        after = text[m.end() :].lstrip(" .!?*")
+        clue = _without_lead_in(m[1].strip(), quoted=after[:1] in {*"\"”’'»"})
+        asked = re.match(r"[ .!*]*\?", text[m.end() :]) and clue == m[1].strip()
+        clue = CLUE_NUMBER.sub("", clue)
+        length = as_enumeration(m[2])
+        lengths, words = enumeration_lengths(length), normalize_phrase(clue).split()
+        guess = [len(w) for w in words[-len(lengths) :]] == lengths and LINK_WORDS.issuperset(
+            words[: -len(lengths)]  # "is it carpet (6)"
+        )
+        about = answers is not None and _is_counted(clue, sum(lengths), answers)
+        if len(words) > 1 and not (asked or guess or about):
+            return text[: text.index(clue, m.start())], clue, length, text[m.end() :]
+    return None
+
+
+def _without_lead_in(line: str, *, quoted: bool) -> str:
+    """The clue in 'try this: ...' or 'what about "..."'. quoted: a quotation ends after it.
+    One word left over is no clue, so then the colon or the quotes are the clue's own."""
+    found = QUOTED_AT_END.search(line) if quoted or line[-1] in "\"”’'»" else None
+    clue = (found[1] or found[2]) if found else re.split(r":\s+", line, maxsplit=1)[-1]
+    return clue.strip() if len(normalize_phrase(clue).split()) > 1 else line
 
 
 def as_enumeration(length: str) -> str:
