@@ -189,13 +189,17 @@ def takeaway_rivals(
             longer.setdefault(remainder, set()).add((whole,))
 
     letters_of = {" ".join(words[s.start : s.end]): letters for s, letters in known.items()}
-    put_back = {
-        left[:at] + removed + left[at:]
+    readings = {  # many answers can share one: "birds missing second is bird"
+        (t.removed.text, t.remainder.text)
         for t in find_takeaways(
             clue, enumeration, dictionary, lexicon, pattern=pattern, exclude_urls=exclude_urls
         )
-        for removed in letters_of[t.removed.text]
-        for left in accepted_answers(t.remainder.text, lexicon, exclude_urls)
+    }
+    put_back = {
+        left[:at] + removed + left[at:]
+        for gone, stays in readings
+        for left in accepted_answers(stays, lexicon, exclude_urls)
+        for removed in letters_of[gone]
         if len(removed) + len(left) == length
         for at in range(len(left) + 1)
     }

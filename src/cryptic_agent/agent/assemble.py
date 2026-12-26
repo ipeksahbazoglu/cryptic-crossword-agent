@@ -149,6 +149,8 @@ def solve_by_code(
         pattern=pattern,
         exclude_urls=exclude_urls,
     )
+    if len({t.answer for t in takeaways}) > 1:
+        return None  # each is a rival of the others: "birds missing second is bird" has many
     sheets += [_parts_worksheet(t, charade_words(found.clue)) for t in takeaways]
     for sheet in sheets:
         verdict = verify(
