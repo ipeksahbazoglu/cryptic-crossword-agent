@@ -296,6 +296,24 @@ def test_removed_letters_that_fit_elsewhere_make_a_rival(
     assert status(pattern="CL???") == "confirmed"  # the crossing letters settle it
 
 
+def test_a_rival_remainder_respects_excluded_puzzles() -> None:
+    class OneHidden(Lore):  # the excluded puzzle is the only one that calls LODU noisy
+        def definition_answers(
+            self, phrase: str, *, length: int | None = None, exclude_urls: Collection[str] = ()
+        ) -> list[Evidence]:
+            found = super().definition_answers(phrase, length=length)
+            return [e for e in found if not (exclude_urls and e.value == "LODU")]
+
+    lexicon = cast(Lexicon, OneHidden(past={"noisy": ["LOUD", "LODU"]}, hides=()))
+    words = Dictionary(["cloud", "loduc"])
+
+    def status(**kw: Any) -> str:
+        return verify(sheet(), CLUE, "5", words, lexicon=lexicon, **kw).status
+
+    assert status() == "pencilled"
+    assert status(exclude_urls=(PUZZLE,)) == "confirmed"
+
+
 def test_a_rival_must_explain_the_words_on_both_sides_of_it() -> None:
     # CLOUT headless is LOUT, from "carbon"; but then "losing" and "is noisy" both say nothing.
     lexicon = lore(thesaurus={"haze": ["CLOUT"], "carbon": ["LOUT"]})
