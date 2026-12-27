@@ -2,7 +2,14 @@
 
 This guide follows the code function by function. Every output shown came from running the real code on made-up clues. Where the LLM's side is scripted, it says so.
 
-It describes the solver after pull request #34, which added containers, and the tutor after #33, the straight chat. [Section 11](#11-what-pr-33-changed-in-the-tutor) lists what #33 changed.
+It describes the code on `main` after pull request #37:
+
+| Pull request | What it changed |
+|---|---|
+| #33 | the straight chat ([section 11](#11-what-pr-33-changed-in-the-tutor)) |
+| #34 | checking of containers, and 8 rounds in the solver |
+| #35 | a clue ending in "(5)" always opens, and no guessing when no clue is open |
+| #37 | 59 more abbreviations, such as power = P |
 
 **The main idea:** an LLM is good at suggesting what a clue might mean and bad at letters, counting and knowing when it's wrong. So the LLM only ever *proposes*. Code gathers evidence before it, runs tools for it, limits it, and decides whether its proposal is proven.
 
@@ -103,18 +110,20 @@ A read-only SQLite file, the solver's "experience" of past clues:
 | `clue_refs` | 660,613 | where did this evidence come from? |
 | `definitions` | 544,385 | what did "crime" lead to before? |
 | `indicators` | 94,274 | what does "arranged" signal? |
-| `abbreviations` | 127,047 | what letters can "sailor" stand for? |
+| `abbreviations` | 127,107 | what letters can "sailor" stand for? |
 | `thesaurus` | 3,518,718 | what is related to "joyful"? |
 | `words` | 65,499 | extra words for the dictionary |
 
 Results are `Evidence(value, support)`, where `support` is how many past clues agree:
 
 ```
-definition_answers("crime", length=7) → TREASON 22, LARCENY 11, OFFENCE 9, ROBBERY 2, ASSAULT 1
+definition_answers("crime", length=7) → TREASON 22, LARCENY 11, OFFENCE 9, ROBBERY 2, ASSAULT 1, BATTERY 1
 indicator_types("arranged")           → anagram 231
 ```
 
 Support separates a convention from a one-off. Extracted abbreviations need at least 3 clues, because the source data contains nonsense such as "a → GR".
+
+The extracted ones include no single letters at all. Those come only from a hand-checked list, `lexicon/data/abbreviations.tsv`, which always counts. Until #37 it lacked 59 standard ones, including power = P and student = L. Adding them raised the scraped clues that code alone confirms from 528 to 541 of 13,218, with none wrong. The list is copied into the SQLite file by `cryptic-agent ingest`, so a change to it does nothing until you run that again.
 
 **`exclude_urls`** hides chosen puzzles from past-clue lookups (the thesaurus isn't mined from puzzles, so it isn't filtered). Without it, an evaluation would look up the very clue it is testing, and the score would mean nothing. It's called *data leakage* in machine learning.
 
@@ -569,6 +578,8 @@ messages = [
 
 The instruction goes **last**, next to your message, so it's the most recent thing the LLM reads.
 
+With no clue open, the instruction for ordinary talk is `REPLY_NO_CLUE`: suggest no answer, definition or wordplay, and ask for the whole clue with its length in brackets. It was added after the LLM tried to solve a clue that hadn't been opened, and every idea was wrong. This one is only a request to the LLM. Code can't check it.
+
 The LLM is told the answer on purpose. A tutor that doesn't know it can't tell a promising idea from a poor one. The cost is that it might say it, so the check comes afterwards.
 
 ### Tools in a chat turn
@@ -616,12 +627,12 @@ If a check fails, the LLM is told and gets **one** rewrite. That's checked too. 
 | Tool that doesn't exist | told, loses a round | told, loses a round |
 | Bad tool arguments | error returned as the result | same |
 | Same call repeated | reminder, not run | same, but `verify_parse` may run again if the session changed |
-| Message can't be read | not relevant | treated as just talk |
+| Message can't be read | not relevant | opened if code sees a clue in it, otherwise treated as just talk |
 | Page shows an old clue | not relevant | 409, and the page redraws |
 | Worksheet has the wrong shape | told to fix and resubmit | error returned from `verify_parse` |
 | Out of rounds | tools off, asked for a worksheet | tools off, asked to reply |
 | Empty reply | next attempt setting | one more try, then an error message |
-| Answer, or a made-up clue, in the reply | not relevant | one rewrite, then a fixed sentence |
+| Answer, a made-up clue or a tool's name in the reply | not relevant | one rewrite, then a fixed sentence |
 | Request too large | older results cut, tools off, asked for a worksheet | older results cut, tools off, asked to reply |
 | LLM fails in tier 2 | tier 1's answer is kept, if there was one | not relevant |
 | Per-minute limit | waits | waits, and the page says it may take a minute |
@@ -649,6 +660,9 @@ Sections 9 and 10 describe the tutor after this change. #33 didn't change how th
 2. **No total budget.** Rounds are limited, but nothing caps the tokens, requests or time for one clue. One hard clue can use 14 of the day's 100 requests.
 3. **Some containers can't be confirmed.** A container inside a longer chain, or with a split indicator ("put A in B"), stays pencilled. A rival with a split indicator isn't looked for either: that check blocked 2 or 3 right answers of 82 and no wrong one.
 4. **Tier 2's submission isn't in strict mode.** Tool arguments are checked only after they arrive, so a malformed worksheet costs a round.
+5. **Some clues describe the answer with a letter missing.** In such a clue, the wordplay says what is left once a letter is taken out of the answer. `verify()` has no rule for that, so the answer stays pencilled. The LLM may also explain it backwards, as adding the letter. Pull request #36 is about this and isn't merged.
+6. **More rounds don't mean better ideas.** Live, on a container clue, the LLM used all 8 rounds, repeated a lookup, never tried the right pair of words, and settled on a wrong answer. `verify()` kept it pencilled, but if you ask the tutor for its thoughts, they start from that wrong answer.
+7. **A general question can go unanswered.** Live, "what's an anagram?" with no clue open got an offer of a practice clue instead of an explanation.
 
 ## 13. See it for yourself
 
