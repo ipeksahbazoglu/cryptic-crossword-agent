@@ -347,7 +347,7 @@ The scripted LLM asks for two tools at once. Code appends:
 
 **Request 4, round 3:** 7 messages. It submits TREASON again. The loop ends by exit B, `verify()` gives the same verdict, and the user is told **pencilled**.
 
-So TREASON is a sensible answer, but no lookup links "wrongdoing" to it. One part has no tool behind it, so it stays pencilled.
+So TREASON is a sensible answer, but no lookup links "wrongdoing" to it. One part has no tool behind it, so it stays pencilled. (This trace was made when only past clues counted. If your thesaurus lists TREASON under "wrongdoing", the answer is now confirmed.)
 
 ### Why rounds get more expensive
 
