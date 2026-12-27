@@ -1,0 +1,155 @@
+# Spec: a cryptic solver that shows its evidence
+
+Status: proposed 27 December 2026. The PRs that build it are in [plan.md](plan.md).
+
+## Goal
+
+1. Solve Guardian cryptic clues, and explain every answer.
+2. Back every part of an answer with a tool's output.
+3. Learn from scraped, explained clues.
+4. Ship the tools and skills as one bundle anyone can add to their agent.
+5. Offer the same thing as a chatbot that keeps its history.
+
+Occasional wrong answers are acceptable. Unbacked parts are not.
+
+## What the research says
+
+| Finding | What we do about it |
+|---|---|
+| Reasoning matters most. On a 50-clue set, GPT-5.5 went from 52% without reasoning to 94% with it; Sonnet 5 at high effort reached at least 58% ([CrypticBench](https://github.com/Nat-Elder/cryptic-bench)). | Choose the model by measurement. Always score **the model alone** next to **the model with our tools**. |
+| Code that checks parses can be too narrow. For the strongest models there, rejected derivations behind right answers were valid parses that the checker's grammar couldn't express. | Parses are trees, so techniques nest freely. Record "no tool for this" separately from "wrong". |
+| A checker is a poor way to *choose* answers. In a 2026 championship solver, a symbolic verifier's proofs alone solved 14% of clues, against 28% for taking the most frequent proposal ([Darmok](https://arxiv.org/pdf/2611.13557)). | The model chooses. Tools supply evidence, catch slips and feed back what failed. |
+| Asking for the wordplay helps. In the same system, dropping the explanation cut one model's accuracy by 2.86 points. | The model always submits a full parse, never a bare answer. |
+| Crossing letters help a lot: 33 to 50 points in the same system. | Letters are part of every input, and evaluation runs with and without them. |
+| Meaning is where lookups fail. An earlier propose-and-check system traced many false rejections to definitions far from the answer, such as "damaged" for UNDERMINED ([Andrews and Witteveen](https://arxiv.org/pdf/2506.04824)). It fed near misses back as hints, for up to two rewrites. | Add a real dictionary beside the thesaurus. Return near misses as hints. Allow two repairs. |
+| Experts treat the wordplay as coded instructions and set the misleading surface aside ([Friedlander and Fine](https://www.frontiersin.org/articles/10.3389/fpsyg.2016.00567/pdf)). | The tutor teaches in that order: find the definition, find the instruction, carry it out. |
+
+These studies used different clues and models, so their numbers can't be compared with each other or with ours.
+
+## Why the current solver struggles
+
+- Its parse is a flat list, so a container inside a reversal can't be written down.
+- Homophones, double definitions and cryptic definitions have no check at all.
+- Scraped clues are used only for evaluation. The solver never sees them.
+- The free model quota allows about 7 hard clues a day, too few to measure a change.
+- Rules have piled up in `verify.py`, and `CLAUDE.md` is long enough to crowd out a coding agent's task.
+
+## The parse
+
+One clue has one **parse**: an answer, one or more definitions, a wordplay tree and link words.
+
+```text
+Parse
+  answer        COATS
+  definitions   ["garments", end]
+  wordplay      charade -> COATS
+                ├─ container "eating" -> COAT
+                │   ├─ literal "Cat" -> CAT
+                │   └─ abbreviation "nothing" -> O
+                └─ abbreviation "small" -> S
+  links         ["with"]
+```
+
+Every node has: `technique`, the clue `words` it uses, its `indicator` (or none), its `letters` and its `children`.
+
+Checking a parse returns the same tree with one **evidence** record per node and definition:
+
+| Field | Meaning |
+|---|---|
+| `result` | `backed`, `failed` or `no_tool` |
+| `tool` and `call` | which tool, with which input |
+| `output` | the part of its output that backs the node |
+| `hint` | for a failure, the nearest thing that would work |
+
+## The rule
+
+- **valid**: it fits the length and any crossing letters, every clue word has one role, and every node and definition is `backed`.
+- **partly backed**: it fits, but something is `no_tool` or `failed`. The user is told which part.
+- **doesn't fit**: wrong length, or it clashes with the crossing letters.
+
+Code recomputes each tool call. The model can't claim an output it didn't get.
+
+### Backing a definition
+
+Any one of these counts, and the evidence says which:
+
+1. a past clue used this definition for this answer,
+2. the thesaurus links them,
+3. a dictionary entry supports it: the model quotes words from an entry the `define` tool returned, and code confirms the quote is in that entry.
+
+The third is how judgement comes in. The model decides that the entry fits, but it must point at a real entry.
+
+## Techniques and their tools
+
+| Technique | Backed by | Today |
+|---|---|---|
+| anagram | same letters, new order | yes |
+| hidden word, forwards or reversed | letter run crossing words | yes |
+| first, last, alternate letters | letter selection | yes |
+| middle, outer letters | letter selection | **new** |
+| reversal | reversed letters of a child node | clue words only |
+| deletion | child letters less first, last, middle or named letters | clue words only |
+| substitution, moving a letter | one letter swapped or moved | **new** |
+| charade | children join in order, or reordered by an indicator ("after") | in clue order only |
+| container | one child inside another | two simple parts only |
+| synonym part | past clue, thesaurus or dictionary quote | no dictionary |
+| abbreviation, literal | abbreviation list, or the clue's own letters | yes |
+| homophone | same sounds in a pronunciation dictionary, British first | **new** |
+| spoonerism | opening sounds swapped | **new** |
+| double definition | each definition backed separately | **new** |
+| &lit | whole clue is the definition, and its wordplay is backed | partly |
+| cryptic definition | no tool can back one; always `no_tool`, with the model's reason | stays that way |
+
+## Solving
+
+1. **Gather.** Code runs the fast pass and hands its finds to the model as hints.
+2. **Propose.** The model uses the tools, then submits a full parse.
+3. **Check.** Code returns the evidence tree.
+4. **Repair.** If something failed, the model sees the hints and tries again, twice at most.
+5. **Answer.** Return the best parse with its evidence, whatever its status.
+
+The code-only shortcut (tier 0) stays only if evaluation shows it saves cost without losing accuracy.
+
+## Learning from clues
+
+- **Source:** Fifteensquared posts about Guardian puzzles, as now. They hold the clue, the answer and the explanation.
+- **Extract:** code reads what the blogger marked. A model turns the rest of the explanation into a parse, and the checker tests it.
+- **Store:** each definition, indicator, abbreviation and synonym goes into the lexicon with the clue it came from.
+- **Use:** lookups get richer, and the solver can see a few similar solved clues as examples.
+- **Hold out:** puzzles in the test set never enter the lexicon or the examples.
+
+## Measuring
+
+- **Development set:** 200 clues, spread across techniques. Used freely.
+- **Test set:** 200 clues from puzzles published after the model's training cutoff. Run only at the end of a wave.
+- **Four runs:** model alone and model with tools, each with and without crossing letters.
+- **Report:** answer accuracy, share of answers fully valid, both by technique, and cost per clue.
+- **A change stays** if it improves one of these on the development set without clearly hurting another. With 200 clues, a gap of a few points is noise.
+
+## Skills
+
+| Skill | What it does |
+|---|---|
+| `solve` | Solves a clue with the tools, and reports the evidence. |
+| `explain` | Turns a checked parse into the visual explanation. Code supplies the content as JSON, and a fixed template draws it, so it looks the same every time. |
+| `tutor` | Coaches the user through a clue, one hint at a time, without giving the answer away. |
+
+## Bundle
+
+- The tools stay one MCP server, so any MCP client can use them.
+- A Claude Code plugin holds the three skills and the server's settings. A one-click `.mcpb` file covers Claude Desktop.
+- The word data is downloaded on first use to the plugin's data folder. It isn't in the bundle: the past-clue dataset is under the Open Database License, and bloggers' explanations are theirs.
+- No top-level `bin/` folder, because claude.ai won't install a plugin that has one ([plugin reference](https://code.claude.com/docs/en/plugins-reference)).
+
+## Chatbot
+
+The current tutor stays and moves onto the new core. It gains a list of past chats and the visual explanation. Postgres already stores the history.
+
+## Decisions for the owner
+
+| Decision | Needed before | Suggested default |
+|---|---|---|
+| Which model the solver uses, and a budget | the first baseline run | Compare two or three on 50 development clues, then pick. Groq's free tier can't run the evaluation. |
+| How the visual explanation looks | PR 13 | None: send a sketch or reference. |
+| Whether the chatbot is hosted for others | after PR 16 | Local, one user. Accounts and hosting would be a separate plan. |
+| Whether the Guardian's terms allow the use you want | publishing the bundle | Not checked: the terms page couldn't be opened. Nothing scraped is published in this plan. |
