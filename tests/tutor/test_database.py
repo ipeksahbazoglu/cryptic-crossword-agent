@@ -718,7 +718,7 @@ def test_every_saved_field_survives_a_restart(
         "pattern": "T??????",
         "practice": -3,
         "worksheet": sheet,
-        "verdict": Verdict(answer="TREASON", status="pencilled", checks=[]),
+        "verdict": Verdict(answer="TREASON", status="pencilled", checks=[], remainders=("REASON",)),
         "known": True,
         "started": True,
         "thoughts_given": True,

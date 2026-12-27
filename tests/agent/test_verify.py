@@ -54,6 +54,9 @@ class Links:
         found = self.links.get(normalize_phrase(phrase))
         return [Evidence(found, 1)] if found and not self.thesaurus else []
 
+    def indicator_types(self, phrase: str, *, exclude_urls: Collection[str] = ()) -> list[Evidence]:
+        return []
+
     def synonyms(self, phrase: str, *, length: int | None = None) -> list[str]:
         found = self.links.get(normalize_phrase(phrase))
         return [found] if found and self.thesaurus else []

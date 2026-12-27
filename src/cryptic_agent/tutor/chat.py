@@ -294,6 +294,21 @@ class Session:
         now = {p for p in pieces if _has_piece(p, text)}
         return len(pieces) > 1 and bool(now - before) and now | before == pieces
 
+    def tells_remainder(self, text: str) -> bool:
+        """Does this reply name what is left when letters come off the answer (LOUD, when it is
+        CLOUD)? It all but gives the answer, unless the clue prints it or they typed it."""
+        if self.finished or not self.known or not self.verdict or self.typed(self.answer):
+            return False
+        capitals = " ".join(re.findall(r"\b[A-Z]+\b", text))
+        return any(
+            # "are" is a word any reply may use, so it counts only in capitals or quotes.
+            _has_piece(left, text) or leaks(left, capitals, self.clue)
+            if left.lower() in LINK_WORDS
+            else leaks(left, text, self.clue)
+            for left in self.verdict.remainders
+            if len(left) > 1 and not self.typed(left) and not mentions(left, self.clue)
+        )
+
     def finish(self) -> None:
         self.finished = True
         self.shown = {"definition", "indicator", "fodder"}
@@ -393,8 +408,12 @@ class Conversation:
         ]
 
     def gives_away(self, text: str) -> bool:
-        """Would this reply tell an answer, of this clue or one they left?"""
+        """Would this reply tell an answer, of this clue or one they left, or all but tell
+        this one's?"""
         open_clue = [self.session] if self.session else []
+        # Not in Session.gives_away: unsolved() reads that as a secret that is already out.
+        if self.session and self.session.tells_remainder(text):
+            return True
         return any(s.gives_away(text) for s in [*open_clue, *self.unsolved()])
 
     def options(self) -> list[Action]:
@@ -966,6 +985,8 @@ class Tutor:
 
     def _problem(self, chat: Conversation, text: str) -> str:
         """What the model must put right before this reply can be shown; "" if nothing."""
+        if chat.session and chat.session.tells_remainder(text):
+            return prompts.REWORD_REMAINDER
         if chat.gives_away(text):
             return prompts.REWORD
         if INTERNAL_NAME.search(text):

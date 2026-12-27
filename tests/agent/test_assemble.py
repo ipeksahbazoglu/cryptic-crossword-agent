@@ -66,6 +66,9 @@ class TwoMeanings:
     def abbreviations(self, phrase: str, **_: object) -> list[Evidence]:
         return []
 
+    def indicator_types(self, phrase: str, **_: object) -> list[Evidence]:
+        return []
+
 
 def candidate(answer: str) -> Candidate:
     return Candidate(
