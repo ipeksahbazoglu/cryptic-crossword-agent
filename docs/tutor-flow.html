@@ -102,7 +102,7 @@ td:first-child{font-weight:600;width:42%;padding-right:4px}.fk td{color:var(--ho
 <h2>Everything that can make it stop</h2>
 <p class="lead">Without limits, an LLM with tools can go round forever and use up the day’s allowance.</p>
 <table class="stops"><tbody id="stops"></tbody></table>
-<p class="note">At worst, solving a clue takes 14 LLM calls (3 + 8 + 3) and one chat turn takes 13 (1 + 8 + 2 + 2). Typing your own clue takes 15: 1 to read it, then the 14. That’s not counting retries after a connection problem.</p>
+<p class="note">The free plan allows 100 LLM calls a day. At worst, solving a clue takes 14 (3 + 8 + 3) and one chat turn takes 13 (1 + 8 + 2 + 2). Typing your own clue takes 15: 1 to read it, then the 14. That’s not counting retries after a connection problem.</p>
 </section>
 
 <section class="band soft">
@@ -205,11 +205,11 @@ const F={1:[
 ['f','','Final check','Code tests every step and every word.','Proven, pencilled or unsure','It stops here whatever the result']],
 2:[
 ['a','','Is this simple?','A tap, or exactly the right answer, needs no LLM to understand.',0,0,'Anything else you type'],
-['r','llm','Read the message','One call says what you want: another clue, your own clue, letters, a hint, a guess, your progress, or just to talk.',0,0,'Code gets a list of what you want'],
+['r','llm','Read the message','One call says what you want: another clue, your own clue, letters, a hint, a guess, your progress, or just to talk. Code also looks for a clue ending in “(5)”, and opens it even if the LLM missed it.',0,0,'Code gets a list of what you want'],
 ['g','','Code does it','Opens a clue, fills in letters, lights up words, checks a guess. Your own clue is solved here.','Fixed words, no more LLM','A new clue, or “Shall I show you the answer?”','Now it needs a reply'],
 ['b','llm loop','LLM with tools','Up to 8 rounds. Used for theories, unproven guesses and “share your thoughts”. Hints and recaps skip it.<span class="turns"><span>LLM asks for a tool</span><span>→ code runs it</span><span>→ LLM reads the result</span><span>↻ again</span></span>',0,0,'Replied, or out of rounds'],
 ['c','llm','Write the reply','Only if there are no words yet. Up to 2 tries.','“Please try that again”','Both came back empty','Got a reply'],
-['d','','Answer check','Does the reply give an answer away, or set out a clue the LLM made up?','You see the reply','It’s clean','It does'],
+['d','','Answer check','Does the reply give an answer away, set out a clue the LLM made up, or name an internal tool?','You see the reply','It’s clean','It does'],
 ['e','llm','Reword it','One chance, with the reason.',0,0,'Checked again'],
 ['f','','Second check','Clean this time?','You see the new version, or a safe standard reply','The reply that slipped is never shown']]};
 const P={1:{
