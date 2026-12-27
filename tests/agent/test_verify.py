@@ -5,7 +5,6 @@ from typing import Any, cast
 
 import pytest
 
-from cryptic_agent.agent import verify as verify_module
 from cryptic_agent.agent.verify import Verdict, verify
 from cryptic_agent.agent.worksheet import Worksheet
 from cryptic_agent.lexicon.store import Evidence, Lexicon
@@ -125,8 +124,8 @@ def test_indicator_not_in_clue() -> None:
     assert run(worksheet(wordplay=[step])).status == "pencilled"
 
 
-def test_model_doubt_is_respected() -> None:
-    assert run(worksheet(confidence="pencilled")).status == "pencilled"
+def test_the_models_own_confidence_does_not_count() -> None:
+    assert run(worksheet(confidence="pencilled")).status == "confirmed"
 
 
 def test_unknown_word_is_not_confirmed() -> None:
@@ -268,8 +267,8 @@ def test_excluded_puzzles_cannot_supply_the_definition(
 
 @pytest.mark.parametrize(
     "lexicon",
-    [None, means(), means(crime="TREASON", thesaurus=True)],
-    ids=["no lexicon", "no link", "thesaurus only"],
+    [None, means()],
+    ids=["no lexicon", "no link"],
 )
 def test_unambiguous_wordplay_still_needs_the_definition(lexicon: Lexicon | None) -> None:
     # SENATOR has one anagram in this dictionary, but that says nothing about "crime".
@@ -644,17 +643,17 @@ def test_a_checked_step_elsewhere_cannot_vouch_for_a_chain_on_unchecked_letters(
     assert verdict.status == "pencilled"
 
 
-def test_letters_cannot_be_picked_out_of_an_anagram() -> None:
-    # Arranged freely, "planet" could lose its ends to become almost anything.
+def test_a_step_may_build_on_an_anagram() -> None:
     steps = [
         step("anagram", "broken", "planet", "PLEATN"),
         step("deletion", "cut", "PLEATN", "PLEAT"),
     ]
 
-    verdict = check_parse("Broken planet cut fold", "PLEAT", "fold", steps)
+    lexicon = means(fold="PLEAT")
+    verdict = check_parse("Broken planet cut fold", "PLEAT", "fold", steps, lexicon=lexicon)
 
-    assert step_results(verdict) == [True, None]
-    assert verdict.status == "pencilled"
+    assert step_results(verdict) == [True, True]
+    assert verdict.status == "confirmed"
 
 
 @pytest.mark.parametrize(
@@ -675,7 +674,7 @@ def test_deletions_and_chained_steps_need_an_indicator(steps: list[dict[str, Any
 
 
 @pytest.mark.parametrize(
-    ("steps", "clue", "rival"),
+    ("steps", "clue", "other"),
     [
         ([step("deletion", "clipped", "Clamp", "CLAM")], "Clamp clipped shellfish", "LAMP"),
         (
@@ -688,17 +687,17 @@ def test_deletions_and_chained_steps_need_an_indicator(steps: list[dict[str, Any
         ),
     ],
 )
-def test_another_way_to_delete_is_a_rival(
-    steps: list[dict[str, Any]], clue: str, rival: str
+def test_other_words_from_the_same_deletion_are_reported(
+    steps: list[dict[str, Any]], clue: str, other: str
 ) -> None:
     answer = steps[-1]["produces"]
     lexicon = means(shellfish=answer)
 
     assert check_parse(clue, answer, "shellfish", steps, lexicon=lexicon).status == "confirmed"
-    verdict = check_parse(clue, answer, "shellfish", steps, rival)
+    verdict = check_parse(clue, answer, "shellfish", steps, other)
 
     assert verdict.status == "pencilled"
-    assert any(rival in c.detail for c in verdict.checks)
+    assert any(other in c.detail for c in verdict.checks)
 
 
 def test_an_anagram_must_rearrange_what_the_deletion_left() -> None:
@@ -854,7 +853,7 @@ def test_a_charade_cannot_be_chained_or_mixed(
     assert verdict.status == "pencilled"
 
 
-# --- routes to a wrong confirmation that are closed ----------------------------------
+# --- parts no tool backs -----------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -892,7 +891,7 @@ def test_every_step_must_make_letters_code_can_check(
 
 def test_another_mechanism_making_another_word_needs_the_definition() -> None:
     # "turned" can mean a reversal (SPOT) or an anagram (STOP, POTS, ...): only STOP
-    # is a halt. The reversal alone has no rival, so only the definition can tell.
+    # is a halt. Only the definition can tell.
     words = ["spot", "post", "pots", "opts"]
     lexicon = means(halt="STOP")
 
@@ -904,29 +903,26 @@ def test_another_mechanism_making_another_word_needs_the_definition() -> None:
 
 
 @pytest.mark.parametrize(
-    ("clue", "answer", "definition", "steps", "rivals"),
+    ("clue", "answer", "definition", "steps", "others"),
     [
-        (  # a tie between anagrams, broken by a thesaurus entry
+        (  # several anagrams
             "Rose broken painful", "SORE", "painful",
             [step("anagram", "broken", "Rose", "SORE")], ("eros", "ores", "roes"),
         ),
-        (  # no rival at all, and only the thesaurus links the definition
+        (  # a hidden word
             "Plan etiquette in world", "PLANET", "world",
             [step("hidden_word", "in", "Plan etiquette", "PLANET")], (),
         ),
     ],
 )  # fmt: skip
-def test_the_thesaurus_alone_never_links_the_definition(
-    clue: str, answer: str, definition: str, steps: list[dict[str, Any]], rivals: tuple[str, ...]
+def test_the_thesaurus_links_a_definition(
+    clue: str, answer: str, definition: str, steps: list[dict[str, Any]], others: tuple[str, ...]
 ) -> None:
     thesaurus = means({definition: answer}, thesaurus=True)
-    past_clue = means({definition: answer})
 
-    assert check_parse(clue, answer, definition, steps, *rivals, lexicon=past_clue).status == (
-        "confirmed"
-    )
-    verdict = check_parse(clue, answer, definition, steps, *rivals, lexicon=thesaurus)
-    assert verdict.status == "pencilled"
+    verdict = check_parse(clue, answer, definition, steps, *others, lexicon=thesaurus)
+
+    assert verdict.status == "confirmed"
 
 
 def test_a_definition_with_no_meaning_is_not_confirmed() -> None:
@@ -1057,13 +1053,3 @@ def test_a_number_is_not_an_indicator() -> None:
     step_ = worksheet().wordplay[0].model_copy(update={"indicator": "10"})
 
     assert run(worksheet(wordplay=[step_]), clue="Senator 10 crime").status == "pencilled"
-
-
-def test_the_thesaurus_switch(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The owner may let the thesaurus count again: one constant, and it must work.
-    lexicon = means(crime="TREASON", thesaurus=True)
-    assert run(worksheet(), lexicon=lexicon).status == "pencilled"
-
-    monkeypatch.setattr(verify_module, "THESAURUS_COUNTS", True)
-
-    assert run(worksheet(), lexicon=lexicon).status == "confirmed"

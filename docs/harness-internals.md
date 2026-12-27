@@ -209,12 +209,12 @@ return result(*first) or an empty result, with the error
 For each strong candidate, code writes the worksheet itself, but only if there's a recognised indicator and every leftover word is a genuine link word such as "for" or "in". It adds any charades and containers found (section 8), and runs `verify()` on each.
 
 ```python
-if len(confirmed) == 1 and contained <= confirmed.keys():
+if len(confirmed) == 1:
     return next(iter(confirmed.values()))
 return None
 ```
 
-This is the most important line in tier 0. If **two** answers can both be proven, code doesn't pick the first or the better supported. Ambiguity goes to the LLM. `contained` holds the answers found as containers. If `verify()` refused one of them because of a rival, the rival mustn't be left looking like the only answer, so code declines then too.
+If tools back **two** answers, code doesn't pick the first or the better supported. Choosing between them takes judgement, so the clue goes to the LLM.
 
 The whole solve of "Senator arranged crime", fast pass included, took about 70 ms and 0 tokens on this Mac.
 
@@ -320,7 +320,7 @@ The LLM can't run anything. Each `Tool` in `agent/tools.py` has a name, a descri
 
 ### A real trace of the messages
 
-The clue is "Senator arranged wrongdoing (7)", chosen because no past clue links "wrongdoing" to TREASON. The solver code is real. The LLM's replies are scripted to show the mechanics.
+The clue is "Senator arranged wrongdoing (7)", chosen because no lookup links "wrongdoing" to TREASON. The solver code is real. The LLM's replies are scripted to show the mechanics.
 
 **Request 1, tier 1:** 2 messages, strict schema, no tools, 6,000 tokens at most. The reply is TREASON, claiming "confirmed". `verify()` returns pencilled.
 
@@ -328,7 +328,7 @@ The clue is "Senator arranged wrongdoing (7)", chosen because no past clue links
 
 ```
 A quick first attempt answered TREASON, but it could not be confirmed (definition means the
-answer: no past clue links the definition to it; the wordplay also gives ATONERS, NOREAST,
+answer: no past clue or synonym links the definition to it; the wordplay also gives ATONERS, NOREAST,
 ONESTAR). Reconsider it, or find something better.
 
 You have 8 rounds of tool calls: submit by the last.
@@ -347,7 +347,7 @@ The scripted LLM asks for two tools at once. Code appends:
 
 **Request 4, round 3:** 7 messages. It submits TREASON again. The loop ends by exit B, `verify()` gives the same verdict, and the user is told **pencilled**.
 
-So TREASON is a sensible answer that the system declines to call proven. That's the intended behaviour: it would rather be unsure than wrong.
+So TREASON is a sensible answer, but no lookup links "wrongdoing" to it. One part has no tool behind it, so it stays pencilled.
 
 ### Why rounds get more expensive
 
@@ -357,7 +357,7 @@ The 10 tool descriptions are 5,088 characters, roughly 1,250 tokens, and are sen
 
 `Toolbox.run()` catches every exception and returns `{"error": "..."}` as the result. The LLM wrote the arguments, so anything can arrive. A returned error lets it read what went wrong and correct itself.
 
-## 8. `verify()`: where trust comes from
+## 8. `verify()`: is every part backed by a tool?
 
 This is the longest file and the one to know best. It takes a worksheet and a clue and returns a verdict. It never calls the LLM.
 
@@ -370,10 +370,9 @@ This is the longest file and the one to know best. It takes a worksheet and a cl
 | crossing letters | only if a pattern was given |
 | definition 'x' | the words really sit at the start or end claimed; cross-references such as "See 12" give `None` |
 | wordplay: ... | one check per step, below |
-| wordplay builds the answer | the pieces join up into the answer |
+| wordplay builds the answer | the pieces join up into the answer, charade parts in clue order |
 | every word has a role | word counting, below |
-| charade is certain, container is certain | only if there's a charade or a container |
-| definition means the answer | a past clue links **every** definition to this answer |
+| definition means the answer | a past clue or the thesaurus links **every** definition to this answer |
 
 ### Checking each kind of wordplay (`_check_step`)
 
@@ -384,15 +383,15 @@ This is the longest file and the one to know best. It takes a worksheet and a cl
 | acrostic, alternation | `produces` equals one of the two selections | True / False |
 | reversal | True if it reverses words of the clue | True / None |
 | deletion | True for removed end letters, or one word taken from another | True / None |
-| charade | True if past clues or abbreviations supply the parts | True / None |
-| container | True if past clues or abbreviations supply both parts, one fits inside the other, and the indicator is a known container one | True / None |
+| charade | True if past clues, synonyms or abbreviations supply the parts | True / None |
+| container | True if past clues, synonyms or abbreviations supply both parts, one fits inside the other, and the indicator is a known container one | True / None |
 | homophone, other | no code for these yet | None |
 
 Before any of this, a step can fail or become `None` for producing no letters, using words not in the clue, or lacking a required indicator.
 
 Deletion is never `False`. "Bird almost" could be TERN without its N. Code can't see the synonym TERN, so it can't say the LLM is wrong, only that it can't check.
 
-**A consequence worth knowing:** a clue with a homophone, double definition or cryptic definition can never be confirmed today, however right it is. Nor can a container mixed with other wordplay.
+**A consequence worth knowing:** a clue with a homophone, double definition or cryptic definition can never be confirmed today, however right it is, because no tool covers those yet.
 
 ### Every word has a role
 
@@ -416,9 +415,9 @@ False  every word has a role: unexplained: ['quickly']
 
 ### Steps that build on other steps
 
-Some clues transform letters twice. `_builds_on` spots a step whose fodder is an earlier step's `produces`. Such a step needs its own indicator, and it can't build on an anagram: letters in any order could be trimmed into almost anything, so it would prove nothing. Only steps that nothing later uses must join into the answer.
+Some clues transform letters twice. `_builds_on` spots a step whose fodder is an earlier step's `produces`. Such a step needs its own indicator. Only steps that nothing later uses must join into the answer.
 
-### Meaning: the rule that prevents confident mistakes
+### Meaning: letters aren't enough
 
 Correct letters don't prove meaning. This worksheet has faultless letter work:
 
@@ -427,55 +426,45 @@ clue: "Star back for planet (4)"   claimed: RATS
 True   wordplay: reversal of 'Star': fodder reversed
 True   wordplay builds the answer
 True   every word has a role
-None   definition means the answer: no past clue links the definition to it
+None   definition means the answer: no past clue or synonym links the definition to it
 status: pencilled
 ```
 
-RATS isn't a planet. Only the last check stops it. `_means()` asks for a past clue where that definition gave that answer. The thesaurus isn't enough (`THESAURUS_COUNTS = False`). When it was allowed, 2 of 31,720 clues were confirmed wrongly; without it, none were, but 105 correct answers were no longer confirmed. That's a trade of *recall* for *precision*, and this project chooses precision.
+RATS isn't a planet. Only the last check stops it. `accepted_answers()` asks for a past clue where that definition gave that answer, or a thesaurus entry linking them.
 
-### Charades: two standards of evidence (`agent/charade.py`)
+### Charades (`agent/charade.py`)
 
-In CAR + PET = CARPET, no letters in the clue prove anything. It all rests on "vehicle" meaning CAR. So the code uses two standards:
-
-- **Strict, to accept an answer:** past clues, trusted abbreviations, or a clue word of up to 3 letters used as it is.
-- **Loose, to search for rivals:** the thesaurus counts too.
-
-An answer is certain only if strict evidence supports it **and** even the loose search finds no other answer. Being generous when looking for rivals makes the rule *harder* to pass. If you made that search strict, more wrong answers would get through.
+In CAR + PET = CARPET, the clue's own letters show nothing. It all rests on "vehicle" meaning CAR. So a lookup must back every part: a past clue, the thesaurus, a trusted abbreviation, or a clue word of up to 3 letters used as it is.
 
 ```
 "Vehicle favourite for floor covering (6)" → CAR (Vehicle) + PET (favourite), confirmed
-"Car favourite on floor (6)"               → tier 0 declines: only the thesaurus links "floor" to CARPET
 ```
 
 `_split()` finds the parts by recursion: take some words, try each string of letters they can stand for, and if the answer starts with it, solve the rest the same way.
 
 ### Containers (`agent/container.py`)
 
-In C(O)AT, O goes inside CAT. The two standards are the same as for charades, plus an indicator that past clues used for a container. It must stand between the two parts. Code never assumes which part is outside, because past clues use words like "in" and "about" both ways, so it tries both.
-
-The search for rivals is wider than for a charade. Containers, charades and answers made from the clue's own letters all count:
+In C(O)AT, O goes inside CAT. The evidence is the same as for charades, plus an indicator that past clues used for a container. Code never assumes which part is outside, because past clues use words like "in" and "about" both ways, so it tries both.
 
 ```
-"Cat eating nothing in garment (4)" → O (nothing) inside CAT (Cat), confirmed by tier 0
-"Cat eating nothing in jacket (4)"  → pencilled: no past clue links "jacket" to COAT
-"Scrap around in cut (5)"           → pencilled: JOT around IN gives JOINT, but the clue also explains SCARP
+"Cat eating nothing in garment (4)" → O (nothing) inside CAT (Cat), confirmed
 ```
 
-A container is checked only when it is the single step, with both parts in its fodder ("Cat nothing"). Inside a longer chain of wordplay it stays unchecked, and so does the answer.
+The step's fodder names both parts ("Cat nothing"). A container can sit beside other steps: "Cat eating nothing with small garments" is COAT + S.
 
 ### From checks to a status (`_status`)
 
 ```python
 if not answer_fits or (pattern given and not matched):
     return "unsure"
-if worksheet.confidence == "confirmed" and step_checks and all(c.passed for c in checks):
+if step_checks and all(c.passed for c in checks):
     return "confirmed"
 return "pencilled"
 ```
 
 - `all(c.passed ...)` treats `None` like `False`, so "can't tell" is never enough.
 - `step_checks` must not be empty. `all([])` is `True` in Python, so without this a worksheet with no wordplay could be confirmed.
-- The LLM can lower the result but not raise it. The same perfect TREASON worksheet marked "pencilled" by the LLM stays pencilled.
+- The LLM's own `confidence` doesn't count, either way.
 
 ## 9. The tutor (`tutor/chat.py`)
 
@@ -658,7 +647,7 @@ Sections 9 and 10 describe the tutor after this change. #33 didn't change how th
 
 1. **The tutor can misread you.** The reading must be one of the allowed wants, but it can be the wrong one, and a wrong one can give a hint you didn't ask for. Only the reveal is checked with a question.
 2. **No total budget.** Rounds are limited, but nothing caps the tokens, requests or time for one clue. One hard clue can use 14 of the day's 100 requests.
-3. **Some containers can't be confirmed.** A container inside a longer chain, or with a split indicator ("put A in B"), stays pencilled. A rival with a split indicator isn't looked for either: that check blocked 2 or 3 right answers of 82 and no wrong one.
+3. **Some containers can't be confirmed.** One with a split indicator ("put A in B"), or with a part that needs wordplay of its own, stays pencilled.
 4. **Tier 2's submission isn't in strict mode.** Tool arguments are checked only after they arrive, so a malformed worksheet costs a round.
 5. **Some clues describe the answer with a letter missing.** In such a clue, the wordplay says what is left once a letter is taken out of the answer. `verify()` has no rule for that, so the answer stays pencilled. The LLM may also explain it backwards, as adding the letter. Pull request #36 is about this and isn't merged.
 6. **More rounds don't mean better ideas.** Live, on a container clue, the LLM used all 8 rounds, repeated a lookup, never tried the right pair of words, and settled on a wrong answer. `verify()` kept it pencilled, but if you ask the tutor for its thoughts, they start from that wrong answer.
@@ -688,7 +677,7 @@ Then type `p messages` at each stop and watch the list grow.
 ## 14. Test yourself
 
 1. Why does `Check.passed` need three values?
-2. Why must a rival charade be searched for with *weaker* evidence than the answer needed?
+2. Two answers are both backed by tools. Why doesn't tier 0 pick one?
 3. What would go wrong without the "word must be in this message" rule for a guess?
 4. "Star back for planet" passes every letter check. Which check stops it, and what does it look up?
 5. Why is `submit_answer` a tool rather than an instruction to reply in JSON?
@@ -696,7 +685,7 @@ Then type `p messages` at each stop and watch the list grow.
 **Answers**
 
 1. "Wrong" and "can't check" need different treatment. Only a definite yes counts towards "confirmed", while the detail tells the LLM which kind of problem it has.
-2. Rivals are reasons for doubt. Weaker evidence finds more of them, so the answer has to survive more.
+2. Tools show that each parse works, not which reads better. That is judgement, so the LLM decides.
 3. The LLM could submit words you never said, and use the replies to find or reveal the answer.
-4. "Definition means the answer". It looks for a past clue in which "planet" gave RATS.
+4. "Definition means the answer". It looks for RATS among past answers to "planet" and its synonyms.
 5. It lets the LLM finish in any round, mixed with other tools, and gives code an unmistakable signal that it's done.

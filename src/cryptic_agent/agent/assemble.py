@@ -2,17 +2,15 @@
 
 If the fast pass found a STRONG candidate (a definition at one end, wordplay from
 separate words), code can often write the whole worksheet itself. That costs no
-tokens, so it is tried first, under rules that keep it from being over-confident:
+tokens, so it is tried first:
 
   - the wordplay must have a recognised indicator next to it (a charade has none:
-    every part needs strict evidence instead, see charade.py; a container needs both,
+    every part is backed by a lookup instead, see charade.py; a container needs both,
     see container.py),
   - every remaining clue word must be a genuine link word ("a", "for", "in", ...),
   - the worksheet must pass the same verify() as any model-written one,
-  - and exactly one answer may survive: if two different answers can both be
-    assembled and verified, code does not guess; the clue goes to the model. A
-    container counts as an answer even when verify() refuses it for having a rival:
-    otherwise the rival would be left looking like the only answer.
+  - and exactly one answer may survive: if tools back two different answers, choosing
+    between them takes judgement, so the clue goes to the model.
 """
 
 from collections.abc import Collection
@@ -112,7 +110,7 @@ def solve_by_code(
     pattern: str | None = None,
     exclude_urls: Collection[str] = (),
 ) -> tuple[Worksheet, Verdict] | None:
-    """A confirmed worksheet if code alone explains the clue unambiguously, else None."""
+    """A confirmed worksheet if code alone finds exactly one tool-backed answer, else None."""
     words = clue_words(found.clue)
     confirmed: dict[str, tuple[Worksheet, Verdict]] = {}
     sheets = [sheet for candidate in found.strong for sheet in _worksheets(candidate, words)]
@@ -122,7 +120,6 @@ def solve_by_code(
             found.enumeration,
             dictionary,
             lexicon,
-            strict=True,
             pattern=pattern,
             exclude_urls=exclude_urls,
         )
@@ -139,7 +136,6 @@ def solve_by_code(
         )
         if verdict.status == "confirmed":
             confirmed.setdefault(verdict.answer, (sheet, verdict))
-    contained = {s.answer for s in sheets if s.wordplay[0].mechanism == "container"}
-    if len(confirmed) == 1 and contained <= confirmed.keys():
+    if len(confirmed) == 1:
         return next(iter(confirmed.values()))
     return None  # nothing assembled, or ambiguous: let the model decide

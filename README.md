@@ -1,7 +1,7 @@
 # cryptic-crossword-agent
 
-An agent that solves UK cryptic crossword clues, and refuses to call an answer
-"confirmed" unless code has checked it.
+An agent that solves UK cryptic crossword clues, with every part of its answer
+backed by a tool's output.
 
 ```
 $ cryptic-agent solve --clue "Mountain observed in severe storm" --enumeration 7
@@ -35,12 +35,11 @@ the other words. The solver works like a careful human:
    hidden-word checks, past definitions, abbreviations, indicators).
 5. **Verify (code, always).** Whatever tier produced the answer, code checks it:
    right length, a real word, the definition really at one end, the wordplay
-   really works, every clue word used exactly once. If the same wordplay could
-   have made a different word, the definition must be backed by past clues or a
-   thesaurus.
+   really works, every clue word used exactly once, and past clues or the
+   thesaurus linking the definition to the answer.
 
-The verdict is **confirmed** (every check passed), **pencilled** (it fits, but
-something could not be proven) or **unsure**. The model's own confidence never
+The verdict is **confirmed** (a tool backs every part), **pencilled** (it fits, but
+no tool backs some part) or **unsure**. The model's own confidence never
 decides it.
 
 ## Setup
@@ -159,22 +158,20 @@ if the lexicon is missing.
 `eval` solves a fixed, reproducible sample of clues with known answers, spread
 across clue types. Each clue's own explanation is hidden from the solver's
 memory, so it cannot look the answer up. The report gives accuracy by clue type
-and by tier, tokens per clue, and the number that matters most: **confirmed
-answers that were wrong**, which must stay at zero.
+and by tier, how often each verdict was right, and tokens per clue.
 
 Results so far are from small samples, so treat them as early signs, not
 benchmarks: about 13 of 15 Guardian *Quick Cryptic* clues right, and 3 of 6 full
-Guardian cryptics, with no confirmed answer wrong in either.
+Guardian cryptics. They were measured before the thesaurus counted as evidence.
 
 ## Limits
 
 - **Free-tier quota.** The model runs on Groq's free tier: 8,000 tokens a minute,
   200,000 tokens a day and 100 requests a day. A hard clue can use over 20,000 tokens
   and up to 14 requests, so about 7 hard clues fit in a day.
-- **Not every mechanism can be checked by code yet.** Homophones and
-  double definitions are solved but stay "pencilled", as do some deletions. So do
-  charades (CAR + PET) and containers (C(O)AT) unless past clues back every part and no
-  other answer fits; a container mixed with other wordplay is never confirmed.
+- **Not every mechanism has a tool yet.** Homophones, double definitions and cryptic
+  definitions are solved but stay "pencilled", as do some deletions, and any charade
+  (CAR + PET) or container (C(O)AT) with a part no lookup knows.
 - **Older blog layouts.** The parser reads about 90% of Guardian posts from 2014
   on; earlier posts use layouts it does not handle.
 

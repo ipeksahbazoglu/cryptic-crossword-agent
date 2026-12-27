@@ -1,16 +1,8 @@
 """Explain an answer as a charade: parts joined in clue order, CAR + PET = CARPET.
 
-Nothing in a charade can be checked from the clue's letters alone, so the evidence
-is the lexicon, held to two standards:
-
-  accepting an answer  strict: accepted_answers() and accepted_letters() below say what
-                       counts. The thesaurus alone never does.
-  looking for rivals   loose: the thesaurus counts too, for parts and definitions. An
-                       answer is safe only when no other charade explains the clue.
-
-Rivals by another mechanism are not looked for here: verify() asks every answer for
-a past clue linking its definition instead. "Like state analysis" (5) is the charade
-AS + SAY; TASTE, an anagram of "state", has no past clue for "Like" or "analysis".
+Nothing in a charade can be checked from the clue's letters alone, so every part must be
+backed by a lookup: accepted_answers() for the definition, accepted_letters() for a part.
+Past clues, abbreviations and the thesaurus all count.
 
 Not found: parts out of clue order ("A after B"), and parts needing a mechanism of
 their own (a reversed or beheaded synonym).
@@ -36,7 +28,6 @@ from cryptic_agent.models import (
     strip_accents,
 )
 from cryptic_agent.tools.dictionary import Dictionary
-from cryptic_agent.tools.wordplay import check_answer, matches_pattern
 
 MAX_WORDS = 6  # in a part or definition; 'well-known' counts as two
 MAX_LITERAL_LETTERS = 3  # "a", "on", "the" used as they are; longer ones are rarely literal
@@ -72,8 +63,8 @@ class Charade:
 def charade_words(clue: str) -> list[str]:
     """The words normalize_phrase() sees, but keeping case and apostrophes.
 
-    verify() counts and orders words that way, so the search must split alike: if
-    'car-favourite' were one word here, a rival built from 'favourite' would be missed.
+    verify() counts words that way, so the search must split alike: if 'car-favourite'
+    were one word here, the part 'favourite' would be missed.
     """
     return [w for w in re.findall(r"[A-Za-z0-9'’]+", strip_accents(clue)) if normalize_phrase(w)]
 
@@ -112,20 +103,22 @@ def _past_answers(text: str, lexicon: Lexicon, exclude_urls: Collection[str]) ->
     }
 
 
-# --- what counts as evidence when ACCEPTING a charade ---
-# Measured on Guardian clues with no model: with the thesaurus counting as well, 11 of
-# 263 confirmed charades were wrong; with these rules 0 of 165, and 0 of 192 on older
-# held-out puzzles. To relax either rule, add lexicon.synonyms() to it.
+# --- what counts as evidence ---
+
+
+def _synonyms(text: str, lexicon: Lexicon) -> set[str]:
+    return {t for variant in _variants(text) for t in lexicon.synonyms(variant)}
 
 
 def accepted_answers(definition: str, lexicon: Lexicon, exclude_urls: Collection[str]) -> set[str]:
-    """What a definition may mean: answers a past clue gave it."""
-    return _past_answers(definition, lexicon, exclude_urls)
+    """What a definition may mean: answers a past clue gave it, and its synonyms."""
+    return _past_answers(definition, lexicon, exclude_urls) | _synonyms(definition, lexicon)
 
 
 def accepted_letters(text: str, lexicon: Lexicon, exclude_urls: Collection[str]) -> set[str]:
-    """What a part may supply: a past clue's answer, an abbreviation, or a short word as is."""
-    letters = _past_answers(text, lexicon, exclude_urls) | {
+    """What a part may supply: a past clue's answer, a synonym, an abbreviation, or a short
+    word as is."""
+    letters = accepted_answers(text, lexicon, exclude_urls) | {
         e.value
         for t in _variants(text)
         for e in lexicon.abbreviations(t, exclude_urls=exclude_urls)
@@ -140,18 +133,14 @@ def accepted_letters(text: str, lexicon: Lexicon, exclude_urls: Collection[str])
 
 
 def letters_by_span(
-    words: list[str], lexicon: Lexicon, exclude_urls: Collection[str], *, strict: bool
+    words: list[str], lexicon: Lexicon, exclude_urls: Collection[str]
 ) -> dict[Span, set[str]]:
     """Every string of letters each run of words can stand for."""
     found: dict[Span, set[str]] = {}
     for start in range(len(words)):
         for end in range(start + 1, min(start + MAX_WORDS, len(words)) + 1):
             text = " ".join(words[start:end])
-            letters = accepted_letters(text, lexicon, exclude_urls)
-            if not strict:
-                for variant in _variants(text):
-                    letters.update(lexicon.synonyms(variant))
-            found[Span(start, end)] = letters - {""}
+            found[Span(start, end)] = accepted_letters(text, lexicon, exclude_urls) - {""}
     return found
 
 
@@ -181,23 +170,13 @@ def _split(
 def explain_part(
     fodder: str, produces: str, whole: str, lexicon: Lexicon, exclude_urls: Collection[str] = ()
 ) -> tuple[Part, ...] | None:
-    """How the fodder's words supply these letters on strict evidence, or None."""
+    """How lookups let the fodder's words supply these letters, or None."""
     words = charade_words(fodder)
     if not all(normalize_answer(w) for w in words):
         return None  # a number: no evidence here accounts for it
-    known = letters_by_span(words, lexicon, exclude_urls, strict=True)
+    known = letters_by_span(words, lexicon, exclude_urls)
     found = _split(words, Span(0, len(words)), normalize_answer(produces), known, whole)
     return found[0] if found else None
-
-
-def in_clue_order(words: list[str], fodders: list[list[str]]) -> bool:
-    """Are these words exactly the fodders, in this order, with only link words between?"""
-    if not words:
-        return not fodders
-    size = len(fodders[0]) if fodders else 0
-    if size and words[:size] == fodders[0] and in_clue_order(words[size:], fodders[1:]):
-        return True
-    return is_link(words[0]) and in_clue_order(words[1:], fodders)
 
 
 def definitions_for(
@@ -206,7 +185,6 @@ def definitions_for(
     dictionary: Dictionary,
     lexicon: Lexicon,
     *,
-    strict: bool,
     pattern: str | None,
     exclude_urls: Collection[str],
 ) -> Iterator[tuple[DefinitionHit, Span]]:
@@ -215,12 +193,6 @@ def definitions_for(
     for hit in definition_hits(words, length, lexicon, exclude_urls, max_words=MAX_WORDS):
         answer = normalize_answer(hit.answer)
         if not fits(dictionary, answer, enumeration, pattern):
-            # A rival need only be as real as verify() asks: CAR PAL (3,3), word by word.
-            if strict or not check_answer(dictionary, answer, enumeration).valid:
-                continue
-            if pattern and not matches_pattern(answer, pattern):
-                continue
-        if strict and answer not in accepted_answers(hit.text, lexicon, exclude_urls):
             continue
         at_start = hit.span.start == 0
         rest = Span(hit.span.end, len(words)) if at_start else Span(0, hit.span.start)
@@ -233,24 +205,18 @@ def find_charades(
     dictionary: Dictionary,
     lexicon: Lexicon,
     *,
-    strict: bool,
     pattern: str | None = None,
     exclude_urls: Collection[str] = (),
 ) -> list[Charade]:
-    """Each answer the whole clue explains as definition + charade (one parse per answer).
-
-    strict: only evidence good enough to accept an answer. Otherwise the thesaurus
-    counts too, which is how to look for rivals.
-    """
+    """Each answer the whole clue explains as definition + charade (one parse per answer)."""
     words = charade_words(clue)
-    known = letters_by_span(words, lexicon, exclude_urls, strict=strict)
+    known = letters_by_span(words, lexicon, exclude_urls)
     found: dict[str, Charade] = {}
     for hit, rest in definitions_for(
         words,
         enumeration,
         dictionary,
         lexicon,
-        strict=strict,
         pattern=pattern,
         exclude_urls=exclude_urls,
     ):

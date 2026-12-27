@@ -11,7 +11,8 @@ push, merge or comment on GitHub.
 
 Check, in this order:
 
-1. Can it confirm a wrong answer, or leak an answer before it is revealed? Try to build a case.
+1. Can an answer be confirmed with a part no tool backs, or leak before it is revealed? Try to
+   build a case.
 2. Does it do what the brief asks, and nothing more?
 3. Do the tests fail without the change? Do they cover the edge cases?
 4. Are the reported numbers real? Rerun the checks and any token-free eval.

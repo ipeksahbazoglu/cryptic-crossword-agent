@@ -40,8 +40,8 @@ Tools for solving UK cryptic crossword clues. For a clue: call fast_pass first,
 use the other tools to test ideas, then call verify_parse with your full parse.
 Check letter work (anagrams, hidden words, letters taken out) with the tools, not
 by hand.
-Never present an answer as confirmed unless verify_parse returned "confirmed";
-otherwise say it is pencilled in and why."""
+Base every part of an answer on a tool's output. verify_parse says whether a tool backs
+each part ("confirmed"); if not, say which part none does."""
 
 # '7', '3,4', '5-3', '(2, 3)': what enumeration_lengths() can read.
 ENUMERATION = r"^\(?\s*\d+(\s*[,\-\u2013]\s*\d+)*\s*\)?$"

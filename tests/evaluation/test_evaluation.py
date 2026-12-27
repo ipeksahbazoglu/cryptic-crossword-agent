@@ -223,7 +223,7 @@ def test_summary_counts_by_verdict_and_kind() -> None:
     assert summary.confirmed_wrong == []
 
 
-def test_confirmed_but_wrong_is_reported_loudly() -> None:
+def test_confirmed_but_wrong_is_reported() -> None:
     summary = summarise([row("anagram", "confirmed", False)])
 
     report = format_report(summary)

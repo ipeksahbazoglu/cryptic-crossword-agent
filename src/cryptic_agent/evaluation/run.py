@@ -4,8 +4,7 @@
     run     solve each one, appending a ResultRow to a JSONL file as it goes, so an
             interrupted run resumes where it stopped (the free tier makes a
             100-clue run take about an hour)
-    report  accuracy overall and by clue type, and the number that matters most:
-            how many CONFIRMED answers were wrong
+    report  accuracy overall and by clue type, and how often each status was right
 
 Fairness: each clue's own puzzle, and any other puzzle that printed the same clue,
 is hidden from every lexicon lookup (`exclude_urls`), so the solver can never look up
@@ -223,7 +222,7 @@ def format_report(summary: Summary) -> str:
     lines += [f"  {kind:<20} {pct(*counts)}" for kind, counts in summary.by_kind.items()]
     lines += [
         "",
-        f"CONFIRMED BUT WRONG: {len(summary.confirmed_wrong)}  (must stay 0)",
+        f"CONFIRMED BUT WRONG: {len(summary.confirmed_wrong)}",
         *[
             f"  {r.clue} ({r.enumeration}): said {r.answer}, expected {r.expected}"
             for r in summary.confirmed_wrong

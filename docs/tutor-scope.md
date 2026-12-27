@@ -102,8 +102,8 @@ calling tools to test ideas. The session ends with a recap of the full parse.
 ## Solver (done)
 
 PRs #23, #24, #25, #27 and #28. Tier 0, right / wrong: 446 / 0 (seen) and 513 / 0 (held out).
-Confirmed needs a past clue for the definition (`verify.THESAURUS_COUNTS = False`). Not yet
-measured: tiers 1 and 2 under these rules.
+Those were measured when only past clues counted. Since then the rule is that every part
+rests on a tool's output, and the thesaurus counts. Not yet measured under it: any tier.
 
 ## Milestones (one PR each)
 

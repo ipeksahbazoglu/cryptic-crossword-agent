@@ -1,43 +1,26 @@
 """Check the model's worksheet with code, and decide the verdict.
 
-The model's own confidence is never enough. An answer is CONFIRMED only when:
-  - it fits the enumeration (and crossing-letter pattern) and is a real word,
-  - every definition sits where the worksheet says (start, end or whole clue), and
-    none is a cross-reference ("See 12", "7 down"),
-  - every wordplay step is verified mechanically and produces letters (double and
-    cryptic definitions have none, so they stay pencilled; so does a homophone),
+The rule: every part of an answer must rest on a tool's output. An answer is CONFIRMED when
+  - it fits the enumeration (and crossing-letter pattern) and is in the dictionary,
+  - every definition sits where the worksheet says (start, end or whole clue), and past
+    clues or the thesaurus link it to the answer,
+  - every wordplay step is backed by the tool for its technique,
   - the pieces the steps produce join up into the answer,
-  - every clue word, and every sign like £, has exactly one role (definition,
-    indicator, fodder or link); a link word must be a genuine one ("a", "for", "in":
-    charade.LINK_WORDS), a double or cryptic definition step gives no role, and a step
-    whose fodder holds a sign or number, or whose indicator is a number, is unchecked,
-  - a hidden word has an indicator and is not just whole words of its fodder,
-  - past clues in the lexicon link every definition to this answer (the thesaurus
-    alone is not enough unless THESAURUS_COUNTS is set). Mechanics prove letters, not
-    meaning, and a rival answer may come from another mechanism or from the same one
-    (SORE, ORES and ROES are all anagrams of "rose"), so this is asked of every answer,
-  - if any step is a charade: every step is one, each part has strict evidence
-    (charade.py), the parts run in clue order with only link words around them, and
-    the clue explains no other answer as a charade, even on loose evidence and as
-    separate words (CAR PAL for CAR PET at (3,3)),
-  - if any step is a container: it is the only step, both parts have strict evidence, a
-    known container indicator stands between them with only link words around, and the
-    clue explains no other answer as a container or a charade, even on loose evidence,
-    nor by its own letters as tier 0 would (container.py),
-  - and the model itself is not unsure.
-Otherwise it is PENCILLED (fits, but not proven) or UNSURE (doesn't even fit).
+  - every clue word, and every sign like £, has exactly one role (definition, indicator,
+    fodder or link), and a link word is a genuine one ("a", "for": charade.LINK_WORDS).
+Otherwise it is PENCILLED (fits, but a part has no tool output behind it) or UNSURE
+(doesn't even fit). The model's own confidence doesn't count either way.
 
-A check's `passed` is True, False, or None for "code can't tell" (e.g. a
-homophone). Only True counts towards CONFIRMED; only False is a fault to report.
+A check's `passed` is True, False, or None for "no tool can tell" (a homophone, a double or
+cryptic definition, a sign or number in the fodder, a cross-reference like "See 12"). Only
+True counts towards CONFIRMED; only False is a fault to report.
 
 A step can work on an earlier step's letters ("documentaries" minus AIM, then an
 anagram of DOCUENTRES): its fodder is that step's `produces`, not clue words. Then
-  - it needs its own indicator, and a checked step to build on that isn't an anagram
-    (letters in any order could be trimmed into almost anything),
-  - the pieces that must join into the answer are the steps nothing later works on,
+  - it needs its own indicator, and the pieces that must join into the answer are the
+    steps nothing later works on,
   - the other real words it reports include those from every way the earlier step
     could have gone (CLAMP clipped is LAMP or CLAM, so mixed it is PALM or CALM).
-A charade part can't: its fodder must be clue words in clue order.
 """
 
 import unicodedata
@@ -49,20 +32,13 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from cryptic_agent.agent.charade import (
-    MAX_WORDS,
-    _variants,
     accepted_answers,
     explain_part,
-    find_charades,
-    in_clue_order,
     is_link,
 )
 from cryptic_agent.agent.container import (
     explain_container,
-    fills_clue,
-    find_containers,
     is_container_indicator,
-    letter_rivals,
 )
 from cryptic_agent.agent.worksheet import Worksheet, WorksheetStep
 from cryptic_agent.lexicon.store import Lexicon
@@ -233,7 +209,7 @@ def _check_step(
         if parts:
             detail = " + ".join(f"{p.letters} ({p.text})" for p in parts)
             return Check(name=name, passed=True, detail=detail)
-        return Check(name=name, passed=None, detail="no past clue or abbreviation for this")
+        return Check(name=name, passed=None, detail="no past clue, synonym or abbreviation")
     if step.mechanism == "container" and lexicon is not None:
         if not step.indicator or not is_container_indicator(step.indicator, lexicon, exclude_urls):
             return Check(name=name, passed=None, detail="no known container indicator")
@@ -245,73 +221,21 @@ def _check_step(
         return Check(
             name=name,
             passed=None,
-            detail="no past clue or abbreviation puts one part of the fodder inside the other",
+            detail="no lookup puts one part of the fodder inside the other",
         )
     return Check(name=name, passed=None, detail="can't be checked by code yet")
 
 
-def _synonym_problems(
-    mechanism: Literal["charade", "container"],
-    worksheet: Worksheet,
-    step_checks: list[Check],
-    clue: str,
-    enumeration: str,
-    dictionary: Dictionary,
-    lexicon: Lexicon | None,
-    pattern: str | None,
-    exclude_urls: Collection[str],
-) -> list[str]:
-    """Why a parse with a charade or container step can't be trusted. Synonyms are weaker
-    evidence than letters, so nothing may be left open."""
-    if lexicon is None:
-        return ["no lexicon to check the parts"]
-    problems: list[str] = []
-    steps = worksheet.wordplay
-    if any(s.mechanism != mechanism for s in steps) or not all(c.passed for c in step_checks):
-        problems.append(f"not every step is a supported {mechanism}")
-
-    words = normalize_phrase(clue).split()
-    size = (
-        len(normalize_phrase(worksheet.definitions[0].text).split()) if worksheet.definitions else 0
-    )
-    at_start = bool(size) and worksheet.definitions[0].position == "start"
-    rest = words[size:] if at_start else words[: len(words) - size]
-    if mechanism == "charade":
-        fodders = [normalize_phrase(s.fodder).split() for s in steps]
-        in_place = in_clue_order(rest, fodders)
-        order = "parts in clue order"
-    else:
-        in_place = any(
-            fills_clue(rest, parts, steps[0].indicator or "")
-            for parts in explain_container(
-                steps[0].fodder, steps[0].produces, lexicon, exclude_urls
-            )
-        )
-        order = "one container with its indicator between the parts"
-        if size > MAX_WORDS:
-            problems.append("a definition too long to look for rivals of")
-    if len(worksheet.definitions) != 1 or not in_place:
-        problems.append(f"not one definition, then {order} and link words")
-
-    found: set[str] = set()
-    for find in (find_charades, find_containers) if mechanism == "container" else (find_charades,):
-        explained = find(
-            clue,
-            enumeration,
-            dictionary,
-            lexicon,
-            strict=False,
-            pattern=pattern,
-            exclude_urls=exclude_urls,
-        )
-        found |= {e.answer for e in explained}
-    if mechanism == "container":
-        found |= letter_rivals(
-            clue, enumeration, dictionary, lexicon, pattern=pattern, exclude_urls=exclude_urls
-        )
-    if rivals := sorted(found - {normalize_answer(worksheet.answer)}):
-        problems.append(f"the clue also explains {', '.join(rivals[:5])}")
-    return problems
+def _in_clue_order(fodders: list[str], clue: str) -> bool:
+    """Do these phrases come one after another in the clue? Joining parts says nothing of
+    moving them."""
+    left = f" {normalize_phrase(clue)} "
+    for fodder in fodders:
+        _, found, left = left.partition(f" {normalize_phrase(fodder)} ")
+        if not found:
+            return False
+        left = f" {left}"
+    return True
 
 
 def _outcomes(step: WorksheetStep, fodder: str, *, scattered: bool = False) -> set[str]:
@@ -346,22 +270,6 @@ def _other_words(
             made = _outcomes(step, fodder)
             found |= {w for w in made if len(w) == len(answer) and w in dictionary}
     return found - {answer}
-
-
-# Measured on tier 0 (PR #28): with the thesaurus counting, 2 wrong confirms in 31,720
-# clues (TERSE, SPONGE); without it 0, at the cost of 105 right ones. Charades and
-# containers never count the thesaurus, whatever this says.
-THESAURUS_COUNTS = False
-
-
-def _means(
-    text: str, answer: str, lexicon: Lexicon, exclude_urls: Collection[str], *, synonyms: bool
-) -> bool:
-    """Does the lexicon link this definition to the answer?"""
-    if answer in accepted_answers(text, lexicon, exclude_urls):
-        return True
-    thesaurus = {t for v in _variants(text) for t in lexicon.synonyms(v, length=len(answer))}
-    return THESAURUS_COUNTS and not synonyms and answer in thesaurus
 
 
 def verify(
@@ -433,8 +341,8 @@ def verify(
             s, clue, answer, lexicon, exclude_urls, chained=j is not None, scattered=scattered
         )
         if j is not None and check.passed:
-            if not step_checks[j].passed or steps[j].mechanism == "anagram":
-                detail = f"{check.detail}, but builds on letters code can't be sure of"
+            if not step_checks[j].passed:
+                detail = f"{check.detail}, but builds on a step no tool backs"
                 check = check.model_copy(update={"passed": None, "detail": detail})
             elif normalize_answer(s.produces) == s.fodder or (
                 s.mechanism == "anagram" and normalize_answer(s.produces) in fodders[i]
@@ -456,15 +364,14 @@ def verify(
         )
     elif len(final) > 1:
         joined = "".join(normalize_answer(steps[i].produces) for i in final)
-        checks.append(
-            Check(
-                name="wordplay builds the answer",
-                passed=True if joined == answer else None,
-                detail="pieces join to the answer"
-                if joined == answer
-                else "pieces combine non-linearly",
-            )
-        )
+        parts = [steps[i].fodder for i in final if steps[i].mechanism == "charade"]
+        if joined != answer:
+            built_ok, detail = None, "pieces combine non-linearly"
+        elif not _in_clue_order(parts, clue):
+            built_ok, detail = None, "parts are not in clue order"
+        else:
+            built_ok, detail = True, "pieces join to the answer"
+        checks.append(Check(name="wordplay builds the answer", passed=built_ok, detail=detail))
 
     # Double and cryptic definition steps are checked by nothing, so give no role.
     roles = [d.text for d in worksheet.definitions]
@@ -503,56 +410,32 @@ def verify(
     others = sorted(
         {w for i in verified for w in _other_words(steps[i], fodders[i], answer, dictionary)}
     )
-    synonyms = any(s.mechanism in ("charade", "container") for s in steps)
-    for mechanism in ("charade", "container"):
-        if all(s.mechanism != mechanism for s in steps):
-            continue
-        problems = _synonym_problems(
-            mechanism,
-            worksheet,
-            step_checks,
-            clue,
-            enumeration,
-            dictionary,
-            lexicon,
-            pattern,
-            exclude_urls,
-        )
-        checks.append(
-            Check(
-                name=f"{mechanism} is certain",
-                passed=None if problems else True,
-                detail="; ".join(problems) or "every part supported, no rival answer",
-            )
-        )
-    # Mechanics prove letters, not meaning: "Star back for planet" is RATS, and another
-    # mechanism may make another word of the same clue. Past clues only: with the
-    # thesaurus, "Clear" broke a tie for TERSE (RESET) and "tub" was SPONGE (BREATH).
+    # Letters don't give meaning: "Star back for planet" is RATS. So a lookup must link
+    # each definition to the answer: a second one could soak up an unexplained word.
     supported = lexicon is not None and all(
-        _means(d.text, answer, lexicon, exclude_urls, synonyms=synonyms)
-        for d in worksheet.definitions
-    )  # each one: a second "definition" could soak up a word nothing else explains
+        answer in accepted_answers(d.text, lexicon, exclude_urls) for d in worksheet.definitions
+    )
     checks.append(
         Check(
             name="definition means the answer",
             passed=True if supported else None,
             detail="found in the lexicon"
             if supported
-            else "no past clue links the definition to it"
+            else "no past clue or synonym links the definition to it"
             + (f"; the wordplay also gives {', '.join(others[:5])}" if others else ""),
         )
     )
 
-    return Verdict(answer=answer, status=_status(worksheet, checks, step_checks), checks=checks)
+    return Verdict(answer=answer, status=_status(checks, step_checks), checks=checks)
 
 
-def _status(worksheet: Worksheet, checks: list[Check], step_checks: list[Check]) -> Status:
+def _status(checks: list[Check], step_checks: list[Check]) -> Status:
     by_name = {c.name: c for c in checks}
     pattern = by_name.get("crossing letters")
     if not by_name["answer fits"].passed or (pattern is not None and not pattern.passed):
         return "unsure"
-    # Every check must say yes: "can't tell" is not enough, for a step either. Double
-    # and cryptic definitions have no mechanics to check, so they stay pencilled.
-    if worksheet.confidence == "confirmed" and step_checks and all(c.passed for c in checks):
+    # Every part needs a tool behind it: "can't tell" is not enough. Double and cryptic
+    # definitions have no step a tool checks yet, so they stay pencilled.
+    if step_checks and all(c.passed for c in checks):
         return "confirmed"
     return "pencilled"
