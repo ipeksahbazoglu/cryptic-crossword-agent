@@ -51,7 +51,21 @@ Needs Python 3.13 and [uv](https://docs.astral.sh/uv/).
 uv sync                        # install
 uv run cryptic-agent ingest    # download the word list and build the lexicon (~1 min, ~500 MB)
 echo "GROQ_API_KEY=gsk_..." > .env   # a free key from https://console.groq.com/keys
+echo "GEMINI_API_KEY=..." >> .env     # optional, a free key from https://aistudio.google.com/apikey
 ```
+
+### Models
+
+Everything runs on free tiers. The gateway uses Groq until its quota runs out, then moves to
+Gemini, even in the middle of a clue, and tries Groq again after 15 minutes. With one key it
+uses that model alone. `CRYPTIC_AGENT_MODELS` changes the models or their order, and naming one
+pins it: do that for `eval`, or a run may mix models.
+
+- **Limits:** Google sets free limits per project and changes them often.
+  [AI Studio](https://aistudio.google.com) shows yours.
+- **Staying free:** use a Google project without billing. With billing on, Gemini can charge you.
+- **Only for you:** Google's terms allow only its paid service in apps offered to other people
+  in the UK, the EEA or Switzerland. Don't host the chat for others on a free Gemini key.
 
 To have the tutor remember your chats, install Postgres 18 and set up its database once:
 
@@ -101,7 +115,7 @@ you want it, the tutor checks first. To go back to a clue you left, type it in a
 
 The AI model does the reasoning and the talking, and calls the same tools as the solver to
 test ideas. Code checks each reply for the answer before you see it, so it isn't given away
-early. It needs the lexicon and a Groq key; a typed message costs very
+early. It needs the lexicon and a model key; a typed message costs very
 roughly 1,000 to 9,000 tokens, more if a clue of yours has to be solved by the model.
 
 With the database set up, chats are saved: reloading the page or restarting the server brings
