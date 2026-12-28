@@ -83,7 +83,7 @@ The third is how judgement comes in. The model decides that the entry fits, but 
 
 ## Techniques and their tools
 
-An instruction may hold a number or sign, as in "cut by 50%". Today that leaves it unchecked; the new checks must read it.
+An instruction may hold a number or sign, as in "at 50% off". Today that leaves it unchecked; the new checks must read it.
 
 | Technique | Backed by | Today |
 |---|---|---|

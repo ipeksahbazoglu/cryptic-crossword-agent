@@ -87,7 +87,7 @@ Cut it to about one page: purpose, the one rule, commands, a map of the folders,
 
 Checks for anagram, hidden word, letter selection (now with middle and outer), reversal, deletion, substitution and moving a letter. Each works on a child node's letters, not just on clue words. A failure gives the nearest hint, such as "one letter short: E".
 
-**Done when:** these are backed. "Celebrity rodents returning (4)": STAR is RATS reversed. "Headless animal in grain (3)": OAT is GOAT less G. "Not against having gain cut by 50% (3)": PRO is half of PROFIT, with a number in the instruction. Port the test cases from #36.
+**Done when:** these are backed. "Celebrity rodents returning (4)": STAR is RATS reversed. "Headless animal in grain (3)": OAT is GOAT less G. "Rug at 50% off for vehicle (3)": CAR is half of CARPET, with a number in the instruction. Port the test cases from #36.
 
 ### 7. Meaning checks (Opus)
 
