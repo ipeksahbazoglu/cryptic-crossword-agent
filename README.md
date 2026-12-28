@@ -48,7 +48,7 @@ Needs Python 3.13 and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uv sync                        # install
-uv run cryptic-agent ingest    # download the word list and build the lexicon (~1 min, ~500 MB)
+uv run cryptic-agent ingest    # download the data and build the lexicon (~1 min, ~600 MB)
 echo "GROQ_API_KEY=gsk_..." > .env   # a free key from https://console.groq.com/keys
 echo "GEMINI_API_KEY=..." >> .env     # optional, a free key from https://aistudio.google.com/apikey
 ```
@@ -200,6 +200,19 @@ a local `data/` folder.
   (public domain).
 - **[cryptics.georgeho.org](https://cryptics.georgeho.org/)**, George Ho's
   dataset of past cryptic clues (Open Database License).
+- **[Open English WordNet](https://en-word.net/)** 2025+, the dictionary, as packaged
+  by [nltk_data](https://github.com/nltk/nltk_data).
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Attribution: "Open English
+  Wordnet 2025+ Copyright 2025 by the Open English Wordnet team, derived from WordNet 3.1
+  Copyright 2011 by Princeton University. All rights reserved." The original
+  [WordNet License](https://wordnet.princeton.edu/license-and-commercial-use) applies to
+  the Princeton data. We load it into SQLite with its text unchanged.
+- **[Britfone](https://github.com/JoseLlarena/Britfone)** 3.0.1, British pronunciations,
+  © 2017 Jose Llarena (MIT licence).
+- **[CMUdict](https://github.com/cmusphinx/cmudict)** (commit `7479086`), American
+  pronunciations used as a fallback, © 1993-2015 Carnegie Mellon University (BSD-style
+  licence). For both pronunciation dictionaries we drop stress marks, and we convert
+  CMUdict's symbols to Britfone's.
 - Clue explanations for testing come from the bloggers of
   **[Fifteensquared](https://fifteensquared.net)**, fetched politely through the
   site's public API.

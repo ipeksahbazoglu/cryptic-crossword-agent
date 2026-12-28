@@ -8,6 +8,9 @@ convention from a one-off:
     synonyms("joyful", length=7)                    what does the thesaurus relate it to?
     abbreviations("sailor")                         which letters can this phrase stand for?
     indicator_types("cook")                         which mechanism does this word signal?
+    setter_words("the setter")                      how can the clue's writer appear in it?
+    define("gave up")                               what does the dictionary say it means?
+    sounds("seen")                                  how is it said?
 
 `exclude_urls` removes evidence mined from specific puzzles, so an evaluation
 never lets the solver look up the very clue it is being tested on.
@@ -22,11 +25,16 @@ from importlib import resources
 from pathlib import Path
 
 from cryptic_agent import config
+from cryptic_agent.lexicon.reference import BRITISH, pronunciation_key
 from cryptic_agent.models import normalize_phrase
 
 
 class LexiconNotFoundError(RuntimeError):
     """The lexicon database has not been built yet."""
+
+
+class LexiconOutdatedError(LexiconNotFoundError):
+    """The lexicon was built without the tables this lookup needs."""
 
 
 # The cryptics dataset's mechanism names -> ours (see agent/worksheet.py Mechanism).
@@ -49,6 +57,70 @@ class Evidence:
     value: str
     support: int
     curated: bool = False
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One dictionary entry: a single meaning, with the words that share it."""
+
+    id: str  # stable for the pinned dictionary, e.g. "n-08802737"
+    pos: str  # "noun", "verb", "adjective" or "adverb"
+    lemma: str  # the form it was found under: "scenes" is found under "scene"
+    gloss: str  # exactly as stored, usage examples included, so quotes can be checked
+    synonyms: tuple[str, ...]  # every word of the entry
+
+
+@dataclass(frozen=True)
+class Pronunciation:
+    sounds: str  # IPA without stress, one space between sounds: "s iː n"
+    accent: str  # "British", or "American" as the fallback
+
+
+_POS_NAMES = {"n": "noun", "v": "verb", "a": "adjective", "r": "adverb"}
+
+# WordNet's rules for regular endings, by part of speech: (ending, replacement).
+# Irregular forms (ran, mice, happier, stopped) come from its exception lists.
+_ENDINGS = {
+    "n": [("s", ""), ("ses", "s"), ("xes", "x"), ("zes", "z"), ("ches", "ch"), ("shes", "sh"),
+          ("men", "man"), ("ies", "y")],
+    "v": [("s", ""), ("ies", "y"), ("es", "e"), ("es", ""), ("ed", "e"), ("ed", ""),
+          ("ing", "e"), ("ing", "")],
+    "a": [("er", ""), ("er", "e"), ("est", ""), ("est", "e")],
+}  # fmt: skip
+
+
+def _stems(word: str, pos: str) -> set[str]:
+    """What `word` could be an inflection of, as that part of speech."""
+    stems = set()
+    for ending, replacement in _ENDINGS.get(pos, []):
+        rest = word.removesuffix(ending)
+        # "bed" is not "be" + -d, nor "sing" "se" + -ing: what is left must look like a stem.
+        if rest != word and len(rest) > 1 and re.search("[aeiouy]", rest):
+            stems.add(rest + replacement)
+    return stems
+
+
+# How the clue's writer can stand in for I, me or my. Kept apart from abbreviations:
+# these work only because of who is speaking, so a check must be able to tell.
+_SETTER_WORDS = {
+    ("I", "ME"): (
+        "setter", "the setter", "this setter", "your setter", "compiler", "the compiler",
+        "this compiler", "your compiler", "this writer", "the writer", "yours truly",
+    ),
+    ("MY", "MINE"): (
+        "setters", "the setters", "this setters", "compilers", "the compilers",
+        "this writers", "the writers",
+    ),
+    ("IM",): ("setters", "the setters", "setter is", "the setter is", "this writer is"),
+    ("IVE",): ("setters", "the setters", "setter has", "the setter has", "this writer has"),
+    ("ID",): (
+        "setterd", "the setterd", "setter would", "the setter would", "setter had",
+        "the setter had", "this writer would",
+    ),
+    ("ILL",): (
+        "setterll", "the setterll", "setter will", "the setter will", "this writer will",
+    ),
+}  # fmt: skip
 
 
 @cache
@@ -95,6 +167,7 @@ class Lexicon:
             raise LexiconNotFoundError(
                 f"lexicon not found at {path}. Run: uv run cryptic-agent ingest"
             )
+        self._path = path
         self._con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
 
     def close(self) -> None:
@@ -171,6 +244,65 @@ class Lexicon:
             if mechanism not in counts
         ]
         return mined + curated
+
+    def setter_words(self, phrase: str) -> list[str]:
+        """Letters a mention of the clue's writer can give: "the setter" -> I, ME."""
+        text = normalize_phrase(phrase)
+        return [w for words, phrases in _SETTER_WORDS.items() if text in phrases for w in words]
+
+    def _require(self, table: str) -> None:
+        if not self._con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+        ).fetchone():
+            raise LexiconOutdatedError(
+                f"the lexicon at {self._path} has no {table}. Run: uv run cryptic-agent ingest"
+            )
+
+    def define(self, phrase: str) -> list[Entry]:
+        """Dictionary entries for a word or phrase, numbered by their place in the list.
+
+        The phrase as written comes first, then what it may be a plural, verb form or
+        comparative of; within each, nouns, verbs, adjectives, adverbs, commonest first.
+        In a phrase the first or last word may be inflected ("gave up", "post offices").
+        """
+        self._require("entries")
+        text = normalize_phrase(phrase)
+        words = text.split()
+        if not words:
+            return []
+
+        lookups: list[tuple[str, str]] = [(text, pos) for pos in _POS_NAMES]
+        for pos in _POS_NAMES:
+            bases: set[str] = set()
+            for i in {0, len(words) - 1}:
+                irregular = self._con.execute(
+                    "SELECT lemma FROM inflections WHERE form = ? AND pos = ?", (words[i], pos)
+                )
+                for stem in _stems(words[i], pos) | {lemma for (lemma,) in irregular}:
+                    bases.add(" ".join([*words[:i], stem, *words[i + 1 :]]))
+            lookups += [(base, pos) for base in sorted(bases - {text})]
+
+        entries: dict[str, Entry] = {}
+        for lemma, pos in lookups:
+            for id_, gloss, synonyms in self._con.execute(
+                "SELECT e.id, e.gloss, e.synonyms FROM senses s "
+                "JOIN entries e ON e.id = s.entry_id "
+                "WHERE s.phrase = ? AND s.pos = ? ORDER BY s.rank",
+                (lemma, pos),
+            ):
+                entries.setdefault(
+                    id_, Entry(id_, _POS_NAMES[pos], lemma, gloss, tuple(synonyms.split("\t")))
+                )
+        return list(entries.values())
+
+    def sounds(self, word: str) -> list[Pronunciation]:
+        """Every known pronunciation, British ones first; empty if there is none."""
+        self._require("pronunciations")
+        rows = self._con.execute(
+            "SELECT sounds, accent FROM pronunciations WHERE word = ? ORDER BY accent != ?, rowid",
+            (pronunciation_key(word), BRITISH),
+        )
+        return [Pronunciation(sounds, accent) for sounds, accent in rows]
 
     def clue_urls(self, clues: Collection[str]) -> dict[str, set[str]]:
         """Where each of these clue texts was printed, keyed by its normalised text.

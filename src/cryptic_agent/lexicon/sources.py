@@ -67,7 +67,47 @@ CRYPTICS = Source(
     homepage="https://cryptics.georgeho.org/",
 )
 
-SOURCES: dict[str, Source] = {s.name: s for s in (UKACD, MOBY, CRYPTICS)}
+OEWN = Source(
+    name="oewn",
+    # Open English WordNet in WordNet's own file format, as packaged by nltk_data.
+    url=(
+        "https://raw.githubusercontent.com/nltk/nltk_data/"
+        "550b6625bcef1f2abff2ff770a5a0d272c9c6b2a/packages/corpora/english_wordnet.zip"
+    ),
+    sha256="d5441a8972de29d18559068eb2c1004af864b1921adb5cb0958f7b9e4dacc802",
+    filename="english_wordnet.zip",
+    licence=(
+        "CC BY 4.0 (the Open English Wordnet team), derived from Princeton WordNet "
+        "(WordNet License). Credit both"
+    ),
+    homepage="https://en-word.net/",
+)
+
+BRITFONE = Source(
+    name="britfone",
+    url=(
+        "https://raw.githubusercontent.com/JoseLlarena/Britfone/"
+        "1062be14adc96c358f2087ac5449d72130c7a6f4/britfone.main.3.0.1.csv"
+    ),
+    sha256="59f197e98520856d1cc88e380beb54e4314d8712efc4d588b6778819c502d920",
+    filename="britfone.main.3.0.1.csv",
+    licence="MIT, (c) 2017 Jose Llarena",
+    homepage="https://github.com/JoseLlarena/Britfone",
+)
+
+CMUDICT = Source(
+    name="cmudict",
+    url=(
+        "https://raw.githubusercontent.com/cmusphinx/cmudict/"
+        "74790861f652b15e4ac49015a90074ad62a27690/cmudict.dict"
+    ),
+    sha256="81917843c7f44ce2b094ac63873c2c7a4cf802040792c455ba3ca406891c3d22",
+    filename="cmudict.dict",
+    licence="BSD-style, (c) 1993-2015 Carnegie Mellon University",
+    homepage="https://github.com/cmusphinx/cmudict",
+)
+
+SOURCES: dict[str, Source] = {s.name: s for s in (UKACD, MOBY, CRYPTICS, OEWN, BRITFONE, CMUDICT)}
 
 
 class ChecksumMismatchError(RuntimeError):
