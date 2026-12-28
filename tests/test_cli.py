@@ -10,8 +10,11 @@ from cryptic_agent import cli, config
 from cryptic_agent.agent.solver import SolveResult
 from cryptic_agent.agent.verify import Verdict
 from cryptic_agent.agent.worksheet import Worksheet
+from cryptic_agent.evaluation.run import ResultRow
+from cryptic_agent.jsonl import write_jsonl
 from cryptic_agent.lexicon.sources import Source
-from cryptic_agent.llm.client import Usage, UsageTotals
+from cryptic_agent.llm.client import ScriptedLLM, Usage, UsageTotals
+from cryptic_agent.llm.gateway import ModelGateway
 from cryptic_agent.scraper.client import CategoryNotFoundError, WordPressClient
 
 
@@ -177,3 +180,64 @@ def test_chat_without_data_is_explained(
 
     assert cli.main(["chat"]) == 2
     assert "ingest" in capsys.readouterr().err
+
+
+def saved_row(model: str, key: str = "k", right: bool = True) -> ResultRow:
+    return ResultRow(
+        key=key,
+        clue="c",
+        enumeration="7",
+        kind="anagram",
+        expected="TREASON",
+        answer="TREASON",
+        status="pencilled",
+        right=right,
+        tokens=1,
+        tool_calls=0,
+        seconds=1.0,
+        models=[model],
+    )
+
+
+def test_set_runs_are_named_by_set_mode_and_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(config.MODELS_ENV_VAR, raising=False)
+
+    def name(*flags: str) -> str:
+        return cli._run_name(cli.build_parser().parse_args(["eval", *flags]))
+
+    assert name("--set", "dev").startswith("dev-tiered-groq_")
+    assert name("--set", "test", "--model-alone").startswith("test-alone-groq_")
+    assert name("--code-only") == "code-only-guardian-all"
+
+
+def test_compare_two_saved_runs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    write_jsonl(tmp_path / "a.jsonl", [saved_row("m", right=False)])
+    write_jsonl(tmp_path / "b.jsonl", [saved_row("m")])
+
+    assert cli.main(["compare", str(tmp_path / "a.jsonl"), str(tmp_path / "b.jsonl")]) == 0
+    assert "Right: gained 1, lost 0, unchanged 0" in capsys.readouterr().out
+
+
+def test_a_run_with_two_models_is_not_reported(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_jsonl(tmp_path / "a.jsonl", [saved_row("m1", "x"), saved_row("m2", "y")])
+
+    assert cli.main(["compare", str(tmp_path / "a.jsonl"), str(tmp_path / "a.jsonl")]) == 2
+    assert "more than one model (m1, m2)" in capsys.readouterr().err
+
+
+def test_eval_pins_one_model_and_will_not_resume_another(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    llm = ModelGateway([("groq:a", ScriptedLLM([])), ("gemini:b", ScriptedLLM([]))])
+    monkeypatch.setattr(cli, "make_gateway", lambda: llm)
+    monkeypatch.setattr(cli, "Dictionary", MagicMock())
+    monkeypatch.setattr(cli, "Lexicon", MagicMock())
+    out = tmp_path / "r.jsonl"
+    write_jsonl(out, [saved_row("gemini:b")])
+    args = cli.build_parser().parse_args(["eval", "--model-alone"])
+
+    assert cli._solve_run(args, [], out) == 2
+    assert [name for name, _ in llm.clients] == ["groq:a"]
+    assert "not groq:a" in capsys.readouterr().err

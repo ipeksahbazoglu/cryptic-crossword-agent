@@ -4,7 +4,10 @@
     run     solve each one, appending a ResultRow to a JSONL file as it goes, so an
             interrupted run resumes where it stopped (the free tier makes a
             100-clue run take about an hour)
-    report  accuracy overall and by clue type, and how often each status was right
+    report  accuracy and fully backed share, overall and by clue type, and requests
+
+The fixed development and test sets are in sets.py, the model-only run in alone.py,
+the no-model run in code_only.py, and run-against-run in compare.py.
 
 Fairness: each clue's own puzzle, and any other puzzle that printed the same clue,
 is hidden from every lexicon lookup (`exclude_urls`), so the solver can never look up
@@ -19,17 +22,23 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict
 
-from cryptic_agent.agent.solver import Solver, SolveResult
+from cryptic_agent.agent.solver import SolveResult
 from cryptic_agent.agent.tools import Toolbox
 from cryptic_agent.extraction.table_parser import ParsedClue, parse_clues
 from cryptic_agent.jsonl import append_jsonl, read_jsonl
+from cryptic_agent.lexicon.store import Lexicon
 from cryptic_agent.llm.client import RateLimitedError
 from cryptic_agent.models import RawPost, normalize_phrase
 
 logger = logging.getLogger(__name__)
+
+
+class SolvesClues(Protocol):
+    def solve(self, clue: str, enumeration: str, *, pattern: str | None = None) -> SolveResult: ...
 
 
 class ResultRow(BaseModel):
@@ -43,7 +52,7 @@ class ResultRow(BaseModel):
     kind: str  # the blogger's wordplay type hint, or "unmarked"
     expected: str
     answer: str | None
-    status: str  # confirmed | pencilled | unsure | error
+    status: str  # confirmed | pencilled | unsure | unsolved (code only) | error
     right: bool
     tokens: int
     tool_calls: int
@@ -51,7 +60,8 @@ class ResultRow(BaseModel):
     pattern: str | None = None
     error: str = ""
     tier: int | None = None  # 0 code only, 1 one model call, 2 the agent
-    models: list[str] = []  # every model that replied: more than one if a quota ran out
+    models: list[str] = []  # every model that replied: more than one spoils a comparison
+    requests: int | None = None  # model calls, refused ones too; None in older runs
 
 
 def clue_key(clue: ParsedClue) -> str:
@@ -85,24 +95,37 @@ def load_clues(
     return list(clues.values())
 
 
-def sample_clues(clues: Sequence[ParsedClue], n: int, seed: int) -> list[ParsedClue]:
+def sample_clues(
+    clues: Sequence[ParsedClue],
+    n: int,
+    seed: int,
+    *,
+    stratify: bool = True,
+    one_per_puzzle: bool = False,
+) -> list[ParsedClue]:
     """A reproducible sample spread evenly across clue kinds (round-robin by kind).
 
     Stratifying keeps rare kinds (reversals, homophones) from being drowned out
-    by anagrams, so per-kind accuracy means something.
+    by anagrams, so per-kind accuracy means something. Without it the sample is
+    plain random, so overall accuracy reflects the real mix.
     """
     rng = random.Random(seed)
-    by_kind: defaultdict[str, list[ParsedClue]] = defaultdict(list)
+    groups: defaultdict[str, list[ParsedClue]] = defaultdict(list)
     for clue in sorted(clues, key=clue_key):  # sorted: same input order every time
-        by_kind[kind_of(clue)].append(clue)
-    for group in by_kind.values():
+        groups[kind_of(clue) if stratify else ""].append(clue)
+    for group in groups.values():
         rng.shuffle(group)
-    kinds = sorted(by_kind)
+    kinds = sorted(groups)
     picked: list[ParsedClue] = []
-    while len(picked) < n and any(by_kind.values()):
+    used: set[str] = set()  # puzzles already drawn from
+    while len(picked) < n and any(groups.values()):
         for kind in kinds:
-            if by_kind[kind] and len(picked) < n:
-                picked.append(by_kind[kind].pop())
+            group = groups[kind]
+            while one_per_puzzle and group and group[-1].source_url in used:
+                group.pop()
+            if group and len(picked) < n:
+                picked.append(group.pop())
+                used.add(picked[-1].source_url)
     return picked
 
 
@@ -129,12 +152,23 @@ def to_row(clue: ParsedClue, result: SolveResult, seconds: float, pattern: str |
         error=result.error[:300],
         tier=result.tier,
         models=sorted({s.model for s in result.steps if s.model}),
+        requests=sum(1 for s in result.steps if s.kind == "call"),
     )
+
+
+def hidden_urls(clues: Sequence[ParsedClue], lexicon: Lexicon) -> list[list[str]]:
+    """For each clue, the puzzles to hide while it is solved (see Fairness, above)."""
+    reprints = lexicon.clue_urls([c.clue_text for c in clues]) if clues else {}
+    return [sorted({c.source_url} | reprints[normalize_phrase(c.clue_text)]) for c in clues]
+
+
+def models_used(rows: Iterable[ResultRow]) -> list[str]:
+    return sorted({model for row in rows for model in row.models})
 
 
 def run_evaluation(
     clues: Sequence[ParsedClue],
-    make_solver: Callable[[Toolbox], Solver],
+    make_solver: Callable[[Toolbox], SolvesClues],
     base_toolbox: Toolbox,
     out_path: Path,
     *,
@@ -146,12 +180,9 @@ def run_evaluation(
     todo = [c for c in clues if clue_key(c) not in done]
     logger.info("%d clues: %d already done, %d to solve", len(clues), len(done), len(todo))
 
-    reprints = base_toolbox.lexicon.clue_urls([c.clue_text for c in todo]) if todo else {}
-    for i, clue in enumerate(todo, start=1):
-        hidden = {clue.source_url} | reprints[normalize_phrase(clue.clue_text)]
-        toolbox = Toolbox(
-            base_toolbox.dictionary, base_toolbox.lexicon, exclude_urls=sorted(hidden)
-        )
+    hidden = hidden_urls(todo, base_toolbox.lexicon)
+    for i, (clue, urls) in enumerate(zip(todo, hidden, strict=True), start=1):
+        toolbox = Toolbox(base_toolbox.dictionary, base_toolbox.lexicon, exclude_urls=urls)
         pattern = reveal_letters(clue.answer, reveal_every) if reveal_every else None
         started = time.monotonic()
         try:
@@ -176,6 +207,8 @@ class Summary:
     confirmed_wrong: list[ResultRow]
     tokens: int
     by_tier: dict[str, tuple[int, int, int]]  # tier -> (right, total, tokens)
+    backed_by_kind: dict[str, int]  # answers with every part backed
+    requests: tuple[int, int]  # (model calls, clues that recorded them)
 
 
 def summarise(rows: Sequence[ResultRow]) -> Summary:
@@ -186,7 +219,13 @@ def summarise(rows: Sequence[ResultRow]) -> Summary:
             counts[key(row)][1] += 1
         return {k: (v[0], v[1]) for k, v in sorted(counts.items())}
 
+    counted = [r.requests for r in rows if r.requests is not None]
     return Summary(
+        backed_by_kind={
+            kind: sum(r.kind == kind and r.status == "confirmed" for r in rows)
+            for kind in sorted({r.kind for r in rows})
+        },
+        requests=(sum(counted), len(counted)),
         total=len(rows),
         right=sum(r.right for r in rows),
         by_status=tally(lambda r: r.status),
@@ -216,12 +255,21 @@ def format_report(summary: Summary) -> str:
     def pct(right: int, total: int) -> str:
         return f"{right:>3}/{total:<3} {right / total:6.1%}" if total else "  -"
 
-    lines = [f"Overall   {pct(summary.right, summary.total)}", "", "By verdict:"]
-    for status in ("confirmed", "pencilled", "unsure", "error"):
+    backed = sum(summary.backed_by_kind.values())
+    lines = [
+        f"Overall       {pct(summary.right, summary.total)} right",
+        f"Fully backed  {pct(backed, summary.total)}",
+        "",
+        "By verdict:",
+    ]
+    for status in ("confirmed", "pencilled", "unsure", "unsolved", "error"):
         if status in summary.by_status:
             lines.append(f"  {status:<10} {pct(*summary.by_status[status])}")
-    lines += ["", "By clue type (blogger's label):"]
-    lines += [f"  {kind:<20} {pct(*counts)}" for kind, counts in summary.by_kind.items()]
+    lines += ["", "By clue type (blogger's label), right | fully backed:"]
+    lines += [
+        f"  {kind:<20} {pct(right, total)}  | {pct(summary.backed_by_kind[kind], total)}"
+        for kind, (right, total) in summary.by_kind.items()
+    ]
     lines += [
         "",
         f"CONFIRMED BUT WRONG: {len(summary.confirmed_wrong)}",
@@ -232,6 +280,9 @@ def format_report(summary: Summary) -> str:
         "",
         f"Tokens: {summary.tokens:,} ({summary.tokens // max(summary.total, 1):,} per clue)",
     ]
+    calls, clues = summary.requests
+    if clues:
+        lines.append(f"Requests: {calls:,} ({calls / clues:.1f} per clue)")
     if any(label != "no tier" for label in summary.by_tier):
         lines += ["", "By tier (answered there; tokens include every tier tried):"]
         for label, (right, total, tokens) in summary.by_tier.items():

@@ -23,22 +23,39 @@ from cryptic_agent import config
 from cryptic_agent.agent.ledger import format_ledger
 from cryptic_agent.agent.solver import Solver, Step
 from cryptic_agent.agent.tools import Toolbox
+from cryptic_agent.evaluation.alone import ModelAlone
+from cryptic_agent.evaluation.code_only import run_code_only
+from cryptic_agent.evaluation.compare import compare, format_comparison
 from cryptic_agent.evaluation.run import (
     ResultRow,
+    SolvesClues,
     clue_key,
     format_report,
     load_clues,
     load_posts,
+    models_used,
     run_evaluation,
     sample_clues,
     summarise,
 )
+from cryptic_agent.evaluation.sets import (
+    CUTOFF,
+    SEED,
+    SETS_FILE,
+    UNTIL,
+    MissingCluesError,
+    build_sets,
+    held_out_urls,
+    load_sets,
+    set_clues,
+)
+from cryptic_agent.extraction.table_parser import ParsedClue
 from cryptic_agent.jsonl import read_jsonl
 from cryptic_agent.lexicon.build import build_lexicon
 from cryptic_agent.lexicon.sources import CRYPTICS, MOBY, SOURCES, ChecksumMismatchError, fetch
 from cryptic_agent.lexicon.store import Lexicon, LexiconNotFoundError
 from cryptic_agent.lexicon.store import default_path as lexicon_path
-from cryptic_agent.llm.client import RateLimitedError
+from cryptic_agent.llm.client import LLMError, RateLimitedError
 from cryptic_agent.llm.gateway import make_gateway
 from cryptic_agent.mcp_server import serve
 from cryptic_agent.scraper.client import MAX_PER_PAGE, CategoryNotFoundError, WordPressClient
@@ -49,6 +66,9 @@ from cryptic_agent.tutor.store import Store, StoreError, connect_store
 from cryptic_agent.tutor.web import create_app
 
 Handler = Callable[[argparse.Namespace], int]
+
+SAMPLE_SIZE = 50  # clues in an eval run that samples, unless --n says otherwise
+SET_CATEGORY = "guardian"  # where the development and test sets come from
 
 
 def _scrape(args: argparse.Namespace) -> int:
@@ -158,71 +178,213 @@ def _run_name(args: argparse.Namespace) -> str:
     Every flag that changes how clues are solved must be in the name, or a second
     run finds the first run's rows and reports them as its own.
     """
+    if args.name:
+        return str(args.name)
+    reveal = f"-reveal{args.reveal_every}" if args.reveal_every else ""
+    if args.code_only:
+        scope = args.set or args.category.replace("/", "_") + (
+            f"-n{args.n}-seed{args.seed}" if args.n else "-all"
+        )
+        return f"code-only-{scope}{reveal}"
+    mode = "alone" if args.model_alone else args.strategy
     chosen = os.environ.get(config.MODELS_ENV_VAR, "")
+    if args.set:  # a set is kept for months, so say which model even by default
+        chosen = chosen or ":".join(config.models()[0])
+        start = args.set
+    else:
+        start = f"{args.category.replace('/', '_')}-n{args.n or SAMPLE_SIZE}-seed{args.seed}"
     return (
-        args.name
-        or f"{args.category.replace('/', '_')}-n{args.n}-seed{args.seed}-{args.strategy}"
-        + (f"-reveal{args.reveal_every}" if args.reveal_every else "")
-        + ("-nofastpass" if args.no_fast_pass else "")
+        f"{start}-{mode}{reveal}"
+        + ("-nofastpass" if args.no_fast_pass and not args.model_alone else "")
         + (f"-{re.sub(r'[^A-Za-z0-9.]+', '_', chosen)}" if chosen else "")
     )
 
 
-def _evaluate(args: argparse.Namespace) -> int:
-    name = _run_name(args)
-    out_path = config.data_dir() / "runs" / f"{name}.jsonl"
-    posts_path = output_path(config.raw_dir(), args.category)
+def _eval_clues(args: argparse.Namespace) -> list[ParsedClue]:
+    category = SET_CATEGORY if args.set else args.category
+    posts_path = output_path(config.raw_dir(), category)
     if not posts_path.exists():
-        print(f"error: no scraped clues at {posts_path}; run cryptic-agent scrape", file=sys.stderr)
+        raise MissingCluesError(f"no scraped clues at {posts_path}; run cryptic-agent scrape")
+    posts = load_posts(posts_path)
+    if args.set:
+        sets = load_sets()
+        return set_clues(posts, sets.dev if args.set == "dev" else sets.test)
+    clues = load_clues(posts, since=args.since, full_cryptics_only=category == "guardian")
+    if args.code_only and args.n is None:
+        return clues
+    return sample_clues(clues, args.n or SAMPLE_SIZE, args.seed)
+
+
+def _run_path(name_or_path: str) -> Path:
+    path = Path(name_or_path)
+    return path if path.is_file() else config.data_dir() / "runs" / f"{name_or_path}.jsonl"
+
+
+def _mixed_models(rows: Sequence[ResultRow], path: Path) -> bool:
+    """A run that used two models measures neither, so it isn't reported."""
+    used = models_used(rows)
+    if len(used) > 1:
+        print(
+            f"error: {path} has rows from more than one model ({', '.join(used)}), "
+            "so it can't be reported. Start a new run with --name.",
+            file=sys.stderr,
+        )
+    return len(used) > 1
+
+
+def _solve_run(args: argparse.Namespace, clues: list[ParsedClue], out_path: Path) -> int:
+    """Solve what is left of a run that uses a model."""
+    try:
+        toolbox = Toolbox(Dictionary.load(), Lexicon())
+    except (LexiconNotFoundError, DictionaryNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return 2
-    clues = sample_clues(
-        load_clues(
-            load_posts(posts_path),
-            since=args.since,
-            full_cryptics_only=args.category == "guardian",
-        ),
-        args.n,
-        args.seed,
+    llm = make_gateway()
+    llm.clients = llm.clients[:1]  # one model per run: stop rather than switch
+    model = llm.clients[0][0]
+    used = models_used(read_jsonl(out_path, ResultRow)) if out_path.exists() else []
+    if used and used != [model]:
+        print(
+            f"error: {out_path} was made with {', '.join(used)}, not {model}. Set "
+            f"{config.MODELS_ENV_VAR} to the run's model, or start a new one with --name.",
+            file=sys.stderr,
+        )
+        return 2
+
+    def make_solver(tb: Toolbox) -> SolvesClues:
+        if args.model_alone:
+            return ModelAlone(llm, tb)
+        return Solver(llm, tb, fast_pass=not args.no_fast_pass, strategy=args.strategy)
+
+    def progress(row: ResultRow, i: int, total: int) -> None:
+        mark = "right" if row.right else "WRONG"
+        print(
+            f"[{i}/{total}] {row.status:<9} {mark}  {row.answer or '-':<12} "
+            f"({row.expected})  {row.clue} ({row.enumeration})",
+            flush=True,
+        )
+
+    try:
+        run_evaluation(
+            clues,
+            make_solver,
+            toolbox,
+            out_path,
+            reveal_every=args.reveal_every,
+            on_row=progress,
+        )
+    except RateLimitedError as exc:
+        print(
+            f"\nStopped: out of quota ({str(exc)[:160]}...).\n"
+            "Progress is saved; run the same command again later to resume.",
+            file=sys.stderr,
+        )
+    except LLMError as exc:
+        print(
+            f"\nStopped: the model call failed ({str(exc)[:160]}).\n"
+            "Progress is saved; run the same command again to resume.",
+            file=sys.stderr,
+        )
+    return 0
+
+
+def _solve_code_only(args: argparse.Namespace, clues: list[ParsedClue], out_path: Path) -> int:
+    if out_path.exists():
+        print(
+            f"error: {out_path} exists. Keep it to compare against: pick another --name, "
+            "or add --report-only.",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        dictionary, lexicon = Dictionary.load(), Lexicon()
+    except (LexiconNotFoundError, DictionaryNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    def progress(i: int, total: int) -> None:
+        if i % 500 == 0 or i == total:
+            print(f"[{i}/{total}]", flush=True)
+
+    run_code_only(
+        clues,
+        dictionary,
+        lexicon,
+        out_path,
+        jobs=args.jobs,
+        reveal_every=args.reveal_every,
+        on_progress=progress,
     )
+    return 0
+
+
+def _evaluate(args: argparse.Namespace) -> int:
+    out_path = config.data_dir() / "runs" / f"{_run_name(args)}.jsonl"
+    try:
+        clues = _eval_clues(args)
+    except MissingCluesError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
     if not args.report_only:
-        try:
-            toolbox = Toolbox(Dictionary.load(), Lexicon())
-        except (LexiconNotFoundError, DictionaryNotFoundError) as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 2
-        llm = make_gateway()
-
-        def progress(row: ResultRow, i: int, total: int) -> None:
-            mark = "right" if row.right else "WRONG"
-            print(
-                f"[{i}/{total}] {row.status:<9} {mark}  {row.answer or '-':<12} "
-                f"({row.expected})  {row.clue} ({row.enumeration})",
-                flush=True,
-            )
-
-        try:
-            run_evaluation(
-                clues,
-                lambda tb: Solver(llm, tb, fast_pass=not args.no_fast_pass, strategy=args.strategy),
-                toolbox,
-                out_path,
-                reveal_every=args.reveal_every,
-                on_row=progress,
-            )
-        except RateLimitedError as exc:
-            print(
-                f"\nStopped: out of quota ({str(exc)[:160]}...).\n"
-                "Progress is saved; run the same command again later to resume.",
-                file=sys.stderr,
-            )
+        solve = _solve_code_only if args.code_only else _solve_run
+        if code := solve(args, clues, out_path):
+            return code
     if not out_path.exists():
         print(f"error: no results at {out_path}", file=sys.stderr)
         return 2
     keys = {clue_key(c) for c in clues}
     rows = [r for r in read_jsonl(out_path, ResultRow) if r.key in keys]
+    if _mixed_models(rows, out_path):
+        return 2
     print(f"\nRun: {out_path} ({len(rows)}/{len(clues)} clues)\n")
-    print(format_report(summarise(rows)))
+    if args.code_only:
+        confirmed = [r for r in rows if r.status == "confirmed"]
+        right = sum(r.right for r in confirmed)
+        print(
+            f"Code only: {len(confirmed)} confirmed, {right} right, {len(confirmed) - right} wrong"
+        )
+        for r in confirmed:
+            if not r.right:
+                print(f"  {r.clue} ({r.enumeration}): said {r.answer}, expected {r.expected}")
+    else:
+        print(format_report(summarise(rows)))
+    return 0
+
+
+def _compare(args: argparse.Namespace) -> int:
+    runs = []
+    for name in (args.before, args.after):
+        path = _run_path(name)
+        if not path.exists():
+            print(f"error: no results at {path}", file=sys.stderr)
+            return 2
+        rows = read_jsonl(path, ResultRow)
+        if _mixed_models(rows, path):
+            return 2
+        print(f"{path}: {len(rows)} clues, model {', '.join(models_used(rows)) or 'none'}")
+        runs.append(rows)
+    print(format_comparison(compare(runs[0], runs[1])))
+    return 0
+
+
+def _sets(args: argparse.Namespace) -> int:
+    posts_path = output_path(config.raw_dir(), SET_CATEGORY)
+    if not posts_path.exists():
+        print(f"error: no scraped clues at {posts_path}; run cryptic-agent scrape", file=sys.stderr)
+        return 2
+    posts = load_posts(posts_path)
+    try:
+        if args.action == "build":
+            sets = build_sets(posts, seed=args.seed, cutoff=args.cutoff, until=args.until)
+            args.out.write_text(sets.model_dump_json(indent=1) + "\n", encoding="utf-8")
+            print(f"{len(sets.dev)} development and {len(sets.test)} test clues in {args.out}")
+        else:
+            urls = held_out_urls(posts, Lexicon(), load_sets().test)
+            print("\n".join(sorted(urls)))
+    except (MissingCluesError, LexiconNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     return 0
 
 
@@ -334,7 +496,28 @@ def build_parser() -> argparse.ArgumentParser:
     db.set_defaults(handler=_db)
 
     evaluate = subparsers.add_parser("eval", help="Score the solver on real scraped clues.")
-    evaluate.add_argument("--n", type=int, default=50, help="Number of clues to solve.")
+    evaluate.add_argument(
+        "--n",
+        type=int,
+        default=None,
+        help=f"Clues to sample (default: {SAMPLE_SIZE}; with --code-only, all of them).",
+    )
+    evaluate.add_argument(
+        "--set",
+        choices=["dev", "test"],
+        default=None,
+        help="Use a fixed set instead of sampling (ignores --n, --category, --since, --seed).",
+    )
+    mode = evaluate.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--model-alone",
+        action="store_true",
+        help="One model request per clue, with no tools or hints.",
+    )
+    mode.add_argument("--code-only", action="store_true", help="No model: tier 0 only.")
+    evaluate.add_argument(
+        "--jobs", type=int, default=2, help="Processes for --code-only (default: 2)."
+    )
     evaluate.add_argument(
         "--category",
         default="guardian",
@@ -369,6 +552,34 @@ def build_parser() -> argparse.ArgumentParser:
         help="tiered: code, then one call, then the agent (default). agent: always the agent.",
     )
     evaluate.set_defaults(handler=_evaluate)
+
+    comparing = subparsers.add_parser("compare", help="Compare two saved eval runs, clue by clue.")
+    comparing.add_argument("before", help="A run name (in data/runs) or a results file.")
+    comparing.add_argument("after", help="The run to compare with it.")
+    comparing.set_defaults(handler=_compare)
+
+    sets = subparsers.add_parser("sets", help="The fixed development and test sets.")
+    sets.add_argument(
+        "action",
+        choices=["build", "test-urls"],
+        help="build: choose the sets again from the scraped clues. "
+        "test-urls: print the puzzles that learning must leave out.",
+    )
+    sets.add_argument("--seed", type=int, default=SEED, help=f"Seed (default: {SEED}).")
+    sets.add_argument(
+        "--cutoff",
+        type=date.fromisoformat,
+        default=CUTOFF,
+        help=f"Test puzzles are from this date on (default: {CUTOFF}).",
+    )
+    sets.add_argument(
+        "--until",
+        type=date.fromisoformat,
+        default=UNTIL,
+        help=f"Ignore puzzles newer than this (default: {UNTIL}).",
+    )
+    sets.add_argument("--out", type=Path, default=SETS_FILE, help="Where build writes.")
+    sets.set_defaults(handler=_sets)
 
     return parser
 
