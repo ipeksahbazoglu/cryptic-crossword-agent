@@ -7,6 +7,7 @@ American entries keep their r's ("saw" and "sore" differ there, not in British E
 
 import re
 import zipfile
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -18,6 +19,8 @@ AMERICAN = "American"
 _WORDNET_DIR = "english_wordnet/"
 # WordNet's file name -> the letter we store for that part of speech.
 WORDNET_POS = {"noun": "n", "verb": "v", "adj": "a", "adv": "r"}
+# The number for it inside a sense key; 5 is a "satellite" adjective.
+_KEY_POS = {"1": "n", "2": "v", "3": "a", "4": "r", "5": "a"}
 
 # CMUdict's ARPAbet -> the same IPA symbols Britfone uses.
 _ARPABET = {
@@ -32,11 +35,18 @@ _UNSTRESSED = {"AH": "ə", "ER": "ə ɹ", "IY": "i"}
 
 
 def pronunciation_key(word: str) -> str:
-    """How a word is filed for sounds. Unlike normalize_phrase it keeps apostrophes:
-    "I'll" must not be filed with "ill", which sounds different.
+    """How a word is filed for sounds. Unlike normalize_phrase it keeps apostrophes and
+    the dots of initials: "I'll" is not said like "ill", nor "U.S." like "us".
     """
-    text = strip_accents(word).lower().replace("’", "'").replace(".", "")
-    return " ".join(re.findall(r"[a-z0-9']+", text))
+    text = strip_accents(word).lower().replace("’", "'")
+    words = []
+    for token in re.findall(r"[a-z0-9'.]+", text):
+        # Kept whole: "u.s." is the country and CMUdict's "a.s" the plural of the letter A.
+        if re.fullmatch(r"(?:[a-z]\.)+[a-z]\.?", token):
+            words.append(token)
+        elif plain := token.replace(".", ""):
+            words.append(plain)
+    return " ".join(words)
 
 
 def arpabet_to_ipa(phones: list[str]) -> str:
@@ -90,15 +100,40 @@ def read_wordnet_entries(path: Path) -> Iterator[tuple[str, str, str, list[str]]
                 yield f"{pos}-{fields[0]}", pos, gloss.rstrip(), synonyms
 
 
+def _sense_counts(archive: zipfile.ZipFile) -> Counter[tuple[str, str]]:
+    """How often each (lemma, entry id) was met in WordNet's hand-tagged texts.
+
+    cntlist.rev counts by sense key ('man%1:18:00::', 1 meaning noun); index.sense says
+    which entry a key belongs to. Many senses have no count.
+    """
+    entry_of = {}
+    for line in _lines(archive, "index.sense"):
+        key, offset, *_ = line.split()
+        lemma, _, rest = key.partition("%")
+        entry_of[key] = lemma.replace("_", " "), f"{_KEY_POS[rest[0]]}-{offset}"
+    counts: Counter[tuple[str, str]] = Counter()
+    for line in _lines(archive, "cntlist.rev"):
+        key, _, count = line.split()
+        if key in entry_of:
+            counts[entry_of[key]] += int(count)
+    return counts
+
+
 def read_wordnet_senses(path: Path) -> Iterator[tuple[str, str, int, str]]:
-    """(lemma, pos, rank, entry id), rank 0 being the word's commonest sense."""
+    """(lemma, pos, rank, entry id). Rank 0 is the sense counted most often; senses with
+    equal or no counts stay in the dictionary's own order.
+    """
     with zipfile.ZipFile(path) as archive:
+        counts = _sense_counts(archive)
         for name, pos in WORDNET_POS.items():
             for line in _lines(archive, f"index.{name}"):
                 fields = line.split()
+                lemma = fields[0].replace("_", " ")
                 offsets = fields[-int(fields[2]) :]  # as many as the third field says
-                for rank, offset in enumerate(offsets):
-                    yield fields[0].replace("_", " "), pos, rank, f"{pos}-{offset}"
+                ids = [f"{pos}-{offset}" for offset in offsets]
+                ids.sort(key=lambda id_: -counts[lemma, id_])
+                for rank, id_ in enumerate(ids):
+                    yield lemma, pos, rank, id_
 
 
 def read_wordnet_exceptions(path: Path) -> Iterator[tuple[str, str, str]]:

@@ -202,9 +202,9 @@ a local `data/` folder.
   dataset of past cryptic clues (Open Database License).
 - **[Open English WordNet](https://en-word.net/)** 2025+, the dictionary, as packaged
   by [nltk_data](https://github.com/nltk/nltk_data).
-  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Attribution: "Open English
-  Wordnet 2025+ Copyright 2025 by the Open English Wordnet team, derived from WordNet 3.1
-  Copyright 2011 by Princeton University. All rights reserved." The original
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Open English Wordnet 2025+
+  Copyright 2025 by the Open English Wordnet team. Derived from WordNet 3.1 Copyright 2011
+  by Princeton University. All rights reserved. The original
   [WordNet License](https://wordnet.princeton.edu/license-and-commercial-use) applies to
   the Princeton data. We load it into SQLite with its text unchanged.
 - **[Britfone](https://github.com/JoseLlarena/Britfone)** 3.0.1, British pronunciations,

@@ -343,7 +343,9 @@ def build_lexicon(sources_dir: Path, out_path: Path) -> BuildSummary:
         counts["words"] = con.execute("SELECT COUNT(*) FROM words").fetchone()[0]
         counts["ukacd_repaired"] = len(repaired)
         counts["ukacd_damaged"] = len(ukacd.damaged)
+        con.close()
+        os.replace(tmp_path, out_path)
     finally:
         con.close()
-    os.replace(tmp_path, out_path)
+        tmp_path.unlink(missing_ok=True)  # already gone unless the build failed
     return BuildSummary(path=out_path, counts=counts)

@@ -93,6 +93,8 @@ def _stems(word: str, pos: str) -> set[str]:
     """What `word` could be an inflection of, as that part of speech."""
     stems = set()
     for ending, replacement in _ENDINGS.get(pos, []):
+        if ending == "s" and word.endswith("ss"):  # "boss" is no plural of "bos"
+            continue
         rest = word.removesuffix(ending)
         # "bed" is not "be" + -d, nor "sing" "se" + -ing: what is left must look like a stem.
         if rest != word and len(rest) > 1 and re.search("[aeiouy]", rest):
@@ -102,25 +104,34 @@ def _stems(word: str, pos: str) -> set[str]:
 
 # How the clue's writer can stand in for I, me or my. Kept apart from abbreviations:
 # these work only because of who is speaking, so a check must be able to tell.
+_SETTER_NAMES = (
+    "setter", "the setter", "this setter", "your setter", "compiler", "the compiler",
+    "this compiler", "your compiler", "this writer", "the writer", "yours truly",
+)  # fmt: skip
+# What may follow a name. Apostrophes are dropped, as normalize_phrase drops them.
+_SETTER_ENDINGS = {
+    "": ("I", "ME"),
+    "'s": ("MY", "MINE", "IM", "IVE"),  # owns, "is" or "has"
+    " is": ("IM",),
+    " has": ("IVE",),
+    "'d": ("ID",),
+    " would": ("ID",),
+    " had": ("ID",),
+    "'ll": ("ILL",),
+    " will": ("ILL",),
+}
 _SETTER_WORDS = {
-    ("I", "ME"): (
-        "setter", "the setter", "this setter", "your setter", "compiler", "the compiler",
-        "this compiler", "your compiler", "this writer", "the writer", "yours truly",
-    ),
-    ("MY", "MINE"): (
-        "setters", "the setters", "this setters", "compilers", "the compilers",
-        "this writers", "the writers",
-    ),
-    ("IM",): ("setters", "the setters", "setter is", "the setter is", "this writer is"),
-    ("IVE",): ("setters", "the setters", "setter has", "the setter has", "this writer has"),
-    ("ID",): (
-        "setterd", "the setterd", "setter would", "the setter would", "setter had",
-        "the setter had", "this writer would",
-    ),
-    ("ILL",): (
-        "setterll", "the setterll", "setter will", "the setter will", "this writer will",
-    ),
-}  # fmt: skip
+    normalize_phrase(name + ending): words
+    for name in _SETTER_NAMES
+    for ending, words in _SETTER_ENDINGS.items()
+}
+
+# Short forms of two words: the dictionary has no entry for them, and dropping the
+# apostrophe would find another word ("we'll" -> well, "can't" -> cant).
+_CONTRACTION = re.compile(
+    r"(n't|'(ll|re|ve|m|d))\b"
+    r"|\b(he|she|it|that|what|who|where|there|here|how|let)'s\b"
+)
 
 
 @cache
@@ -248,7 +259,7 @@ class Lexicon:
     def setter_words(self, phrase: str) -> list[str]:
         """Letters a mention of the clue's writer can give: "the setter" -> I, ME."""
         text = normalize_phrase(phrase)
-        return [w for words, phrases in _SETTER_WORDS.items() if text in phrases for w in words]
+        return list(_SETTER_WORDS.get(text, ()))
 
     def _require(self, table: str) -> None:
         if not self._con.execute(
@@ -262,11 +273,20 @@ class Lexicon:
         """Dictionary entries for a word or phrase, numbered by their place in the list.
 
         The phrase as written comes first, then what it may be a plural, verb form or
-        comparative of; within each, nouns, verbs, adjectives, adverbs, commonest first.
-        In a phrase the first or last word may be inflected ("gave up", "post offices").
+        comparative of; within each, nouns, verbs, adjectives, then adverbs. A word's
+        senses of one kind come most often counted first where WordNet has counts, and
+        in the dictionary's order otherwise. In a phrase the first or last word may be
+        inflected ("gave up", "post offices"). A possessive is looked up without its 's;
+        a contraction ("I'll") has no entries.
         """
         self._require("entries")
-        text = normalize_phrase(phrase)
+        written = phrase.lower().replace("’", "'")
+        if _CONTRACTION.search(written):
+            return []
+        text = normalize_phrase(written)
+        # "bird's-eye" is a headword with its s; "king's" is just the king's.
+        if not (" " in text and self._is_headword(text)):
+            text = normalize_phrase(re.sub(r"'s\b", "", written))
         words = text.split()
         if not words:
             return []
@@ -294,6 +314,10 @@ class Lexicon:
                     id_, Entry(id_, _POS_NAMES[pos], lemma, gloss, tuple(synonyms.split("\t")))
                 )
         return list(entries.values())
+
+    def _is_headword(self, text: str) -> bool:
+        found = self._con.execute("SELECT 1 FROM senses WHERE phrase = ?", (text,)).fetchone()
+        return found is not None
 
     def sounds(self, word: str) -> list[Pronunciation]:
         """Every known pronunciation, British ones first; empty if there is none."""
