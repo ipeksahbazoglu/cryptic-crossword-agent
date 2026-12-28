@@ -67,7 +67,7 @@ Add fixed development and test sets, chosen by seed and stored as clue keys only
 
 ### 3. Dictionary and pronunciation data (Sonnet)
 
-Add two pinned, checksum-verified sources and lookups for them: `define(phrase)` returns numbered entries, and `sounds(word)` returns pronunciations with their accent. Suggested sources are Open English WordNet, and Britfone with CMUdict as a fallback. Confirm each licence allows this use and record it in the README. Don't use BEEP: it is for research and development only.
+Add two pinned, checksum-verified sources and lookups for them: `define(phrase)` returns numbered entries, and `sounds(word)` returns pronunciations with their accent. Suggested sources are Open English WordNet, and Britfone with CMUdict as a fallback. Confirm each licence allows this use and record it in the README. Don't use BEEP: it is for research and development only. Also add the standard one-letter abbreviations still missing from `abbreviations.tsv` (over = O, hotel = H, uniform = U, quietly = P, the rest of the NATO alphabet), and a short table for the setter: I, me, my, I'm, I've.
 
 **Done when:** `sounds` gives "scene" and "seen" a shared pronunciation, `define` handles plurals and past tenses, and CI still avoids large downloads.
 
@@ -85,13 +85,13 @@ Cut it to about one page: purpose, the one rule, commands, a map of the folders,
 
 ### 6. Letter checks (Sonnet)
 
-Checks for anagram, hidden word, letter selection (now with middle and outer), reversal, deletion, substitution and moving a letter. Each works on a child node's letters, not just on clue words. A failure gives the nearest hint, such as "one letter short: E".
+Checks for anagram, hidden word, letter selection (now with middle and outer), reversal, deletion (including any fraction, from either end), substitution, moving a letter, and re-reading the answer as other words. Each works on a child node's letters, not just on clue words. A failure gives the nearest hint, such as "one letter short: E".
 
 **Done when:** these are backed. "Celebrity rodents returning (4)": STAR is RATS reversed. "Headless animal in grain (3)": OAT is GOAT less G. "Rug at 50% off for vehicle (3)": CAR is half of CARPET, with a number in the instruction. Port the test cases from #36.
 
 ### 7. Meaning checks (Opus)
 
-Checks for definitions, synonym parts, abbreviations and double definitions, using the three kinds of backing in the spec. Handle tense, number and part of speech. Quotes must match a `define` entry exactly after normalising. Hints list the closest supported answers.
+Checks for definitions, synonym parts, abbreviations and double definitions, using the three kinds of backing in the spec. Handle tense, number and part of speech. This is the PR that matters most: today's lookups miss 57% of definitions. Try a trimmed definition (without "say", "perhaps", "a") as weaker evidence, and label it so. Quotes must match a `define` entry exactly after normalising. Hints list the closest supported answers.
 
 **Done when:** "Flat even (5)" backs LEVEL by both definitions, and an invented quote fails.
 
@@ -109,7 +109,7 @@ Load scraped clues into the lexicon with their source, leaving out the test puzz
 
 ### 10. Tree checker (Opus)
 
-Add `check_parse()`: walk the tree, run each node's check, join charades and containers, handle reordering and &lit, and check that every clue word has one role. Return a `CheckedParse` with a status from the spec. Leave `verify.py` in place until PRs 11, 12 and 15 have moved off it.
+Add `check_parse()`: walk the tree, run each node's check, join charades and containers, handle reordering and &lit, and check that every clue word has a role. Note a word used twice rather than failing it. Return a `CheckedParse` with a status from the spec. Leave `verify.py` in place until PRs 11, 12 and 15 have moved off it.
 
 **Done when:** the spec's COATS example is valid, a reversed container is valid, and every `verify.py` test that still applies passes against it.
 

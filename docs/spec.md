@@ -28,10 +28,31 @@ Everything runs on free model tiers: Groq first, then Gemini when Groq runs out.
 
 These studies used different clues and models, so their numbers can't be compared with each other or with ours.
 
+## What 13,218 Guardian clues say
+
+An agent labelled every scraped clue from the bloggers' explanations. On 60 fresh clues checked by hand, about 90% of its labels were right, and 50 clues were labelled fully right. Shares overlap, because a clue can use several techniques.
+
+| Technique | Share | | Technique | Share |
+|---|---|---|---|---|
+| charade | 48% | | cryptic definition | 4% |
+| container | 26% | | hidden word | 4% |
+| anagram | 20% | | homophone | 3% |
+| letter selection | 18% | | uses another clue's answer | 3% |
+| deletion | 13% | | answer re-read as other words | 1.5% |
+| reversal | 8% | | &lit, spoonerism, substitution, letter move | under 1% each |
+| double definition | 6% | | setter as I, me or I'm | 0.5% |
+
+- **Most clues are short.** 56% use one technique, 33% two, 10% three or more.
+- **Meaning is the weak point, not letters.** Neither past clues nor the thesaurus links 57% of definitions, or about 30% of synonym parts, to what they mean in the clue. Only 26% of the clues checked have every part backed by today's lookups. That makes the dictionary in PR 3 and the quote rule in PR 7 the most valuable work here.
+- **Longer definitions fail most.** One-word definitions are found 72% of the time, three-word ones 10%.
+- **Deletions and reversals mostly work on a synonym,** which today's checks can't see.
+- **Charade parts are out of clue order in 14%** of those that could be checked.
+- **"About" has at least three uses:** anagram, container and reversal, besides meaning C or RE. Never fix a word's job early.
+
 ## Why the current solver struggles
 
 - Its parse is a flat list, so a container inside a reversal can't be written down.
-- Homophones, double definitions and cryptic definitions have no check at all.
+- Homophones, double definitions and cryptic definitions have no check at all, and they appear in 13% of clues.
 - Scraped clues are used only for evaluation. The solver never sees them.
 - A hard clue can take 14 requests, so Groq's free tier covers about 7 a day. That makes changes slow to measure.
 - Rules have piled up in `verify.py`, and `CLAUDE.md` is long enough to crowd out a coding agent's task.
@@ -69,6 +90,8 @@ Checking a parse returns the same tree with one **evidence** record per node and
 - **partly backed**: it fits, but something is `no_tool` or `failed`. The user is told which part.
 - **doesn't fit**: wrong length, or it clashes with the crossing letters.
 
+A word that serves both the definition and the wordplay gets a note, not a failure: setters do this.
+
 Code recomputes each tool call. The model can't claim an output it didn't get.
 
 ### Backing a definition
@@ -92,7 +115,7 @@ An instruction may hold a number or sign, as in "at 50% off". Today that leaves 
 | first, last, alternate letters | letter selection | yes |
 | middle, outer letters | letter selection | **new** |
 | reversal | reversed letters of a child node | clue words only |
-| deletion | child letters less first, last, middle, half or named letters | clue words only, never half |
+| deletion | child letters less first, last, middle or named letters, or any fraction from either end | clue words only, never a fraction |
 | substitution, moving a letter | one letter swapped or moved | **new** |
 | charade | children join in order, or reordered by an indicator ("after") | in clue order only |
 | container | one child inside another | two simple parts only |
@@ -101,6 +124,10 @@ An instruction may hold a number or sign, as in "at 50% off". Today that leaves 
 | homophone | same sounds in a pronunciation dictionary, British first | **new** |
 | spoonerism | opening sounds swapped | **new** |
 | double definition | each definition backed separately | **new** |
+| answer re-read | the answer's letters, spaced as other words | **new** |
+| setter as I, me, my, I'm | short fixed table, plus the setter's own name when known | **new** |
+| foreign word | dictionary for that language | not planned: about 1% of clues |
+| another clue's answer | needs the grid: ask the user for it | not planned |
 | &lit | whole clue is the definition, and its wordplay is backed | partly |
 | cryptic definition | no tool can back one; always `no_tool`, with the model's reason | stays that way |
 
@@ -149,9 +176,18 @@ Free quotas shape this, so runs are small and resume over several days.
 Sketches: [canvas](https://claude.ai/artifact/JQRfPqCrJfuxF3CQRK2NY2) (private link), numbers 5 to 10.
 
 - **Default, for every clue:** Markdown style on the pink theme. The answer, the clue with its definition in bold and its instructions in italics, then one line per part. Small character faces replace the bullets. Agents that can't show pictures get the same content as plain Markdown.
-- **Characters:** one per technique, shown a step at a time in solving order, and only for steps a tool backs. A technique with no drawing yet uses the default.
-- **The Shrug:** marks any part no tool backs. Backed letters are solid, the rest are dashed, and the heading says "Probably".
-- **Not parsed:** the Shrug alone, with what was tried, what would help, and a best guess labelled as unbacked.
+- **Four characters,** shown a step at a time in solving order, three at most, and only for steps a tool backs. Together they cover about 59% of clues.
+
+  | Character | Draws |
+  |---|---|
+  | Gobbler | containers |
+  | Juggler | anagrams, and letters that move. Two rows for answers of 12 letters or more |
+  | Snipper | deletions, middle and outer letters, substitutions |
+  | Flipper | reversals. Shows the order swapping, with the letters still readable |
+
+- **Everything else uses the default,** because a drawing adds nothing: charades (one line per part is already the picture), hidden words and letter selections (highlighted in the clue itself), homophones and spoonerisms (the change is in sound), and double or cryptic definitions (no letters move).
+- **The Shrug** is a small face beside any wordplay part no tool backs. Backed letters are solid and the rest dashed. An unbacked definition gets a plain note instead, or most clues would carry a Shrug.
+- **Not parsed:** the one place the Shrug is drawn large, with what was tried, what would help, and a best guess labelled as unbacked.
 
 The owner draws the final characters.
 
