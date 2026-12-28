@@ -9,7 +9,7 @@ Builds [spec.md](spec.md). Each row is one PR for one `pr-builder` agent, in its
 1. Merge #40, which replaces the old rule. Everything below assumes it.
 2. Close #36. It was built to the old rule and conflicts with #40. PR 6 covers its cases, so reuse its tests.
 3. Decide on #29 (local model). Nothing here needs it, and PR 4 touches the same file.
-4. Choose a model and budget for evaluation.
+4. Merge #42, the model gateway. It is PR 4 below, already built.
 
 ## Waves
 
@@ -20,7 +20,7 @@ PRs in a wave can run at the same time: no two edit the same source file. Merge 
 | 1 | **1. Parse tree and evidence types** | Opus | #40 | new `agent/parse.py`, `agent/checks/__init__.py` |
 | 1 | **2. Evaluation sets and the model-alone run** | Sonnet | #40 | `evaluation/`, `cli.py` |
 | 1 | **3. Dictionary and pronunciation data** | Sonnet | #40 | `lexicon/` |
-| 1 | **4. A paid model provider** | Sonnet | #40 | `llm/`, `config.py` |
+| 1 | **4. Free model gateway** | built in #42 | none | `llm/`, `config.py` |
 | 1 | **5. Shorten `CLAUDE.md`** | Sonnet | #40 | `CLAUDE.md`, new `docs/architecture.md` |
 | 2 | **6. Letter checks** | Sonnet | 1 | new `agent/checks/letters.py`, `tools/wordplay.py` |
 | 2 | **7. Meaning checks** | Opus | 1, 3 | new `agent/checks/meaning.py` |
@@ -39,6 +39,8 @@ PRs in a wave can run at the same time: no two edit the same source file. Merge 
 Tests live beside what they test and belong to the same PR. From wave 2 on, a builder also updates its own section of `docs/architecture.md`.
 
 **Longest chain:** 1 → 7 → 10 → 11 → 15 → 16. Delays there delay everything.
+
+**Quota is shared.** Only one agent at a time may run an evaluation, or they will use up each other's allowance.
 
 **If the visual design is late,** split PR 13 and ship `solve` alone. PR 17 can add `explain` later.
 
@@ -61,7 +63,7 @@ Define the types in the spec's "The parse": `Node`, `Definition`, `Parse`, `Evid
 
 ### 2. Evaluation sets and the model-alone run (Sonnet)
 
-Add fixed development and test sets, chosen by seed and stored as clue keys only. No puzzle may appear in both. The test set uses puzzles after a given date. Add a run with no tools that asks for an answer and a parse. Report accuracy and fully backed share by technique, with and without crossing letters, and cost per clue. Compare two runs clue by clue. Export the test puzzles' URLs so PR 9 can keep them out.
+Add fixed development and test sets, chosen by seed and stored as clue keys only. No puzzle may appear in both. The test set uses puzzles after a given date. Add a run with no tools that asks for an answer and a parse. Report accuracy and fully backed share by technique, and requests per clue. Pin one model per run, and refuse to report a run whose rows used more than one. Runs must resume across days, since free quotas run out. Use the set sizes in the spec. Compare two runs clue by clue. Export the test puzzles' URLs so PR 9 can keep them out.
 
 **Done when:** two saved runs can be compared with one command, and a test proves no puzzle is in both sets.
 
@@ -71,11 +73,11 @@ Add two pinned, checksum-verified sources and lookups for them: `define(phrase)`
 
 **Done when:** `sounds` gives "scene" and "seen" a shared pronunciation, `define` handles plurals and past tenses, and CI still avoids large downloads.
 
-### 4. A paid model provider (Sonnet)
+### 4. Free model gateway (built in #42)
 
-Add one provider behind the existing `LLMClient` protocol, chosen by the owner, with the same typed errors, usage counts and prompt caching. Make provider and model settings, not constants. Add a hard spending limit per run.
+Groq first, then Gemini when Groq's quota runs out, switching mid-clue if needed. `CRYPTIC_AGENT_MODELS` sets the order or pins one model.
 
-**Done when:** the existing client tests pass for both providers, and a run stops at its limit and can resume.
+**Done when:** the owner has solved one clue with a real Gemini key, since the tests use a fake server.
 
 ### 5. Shorten `CLAUDE.md` (Sonnet)
 
@@ -103,7 +105,7 @@ Checks for homophones and spoonerisms, comparing sounds with British pronunciati
 
 ### 9. Learn from scraped clues (Opus)
 
-Load scraped clues into the lexicon with their source, leaving out the test puzzles from PR 2. Use the blogger's formatting where it is clear. Where it isn't, a model turns the explanation into a parse. Until PR 10 lands, keep a parse only if its letters build the blogger's answer. Make updates incremental, and make every row removable by puzzle.
+Load scraped clues into the lexicon with their source, leaving out the test puzzles from PR 2. Use the blogger's formatting where it is clear. Where it isn't, a model turns the explanation into a parse. Until PR 10 lands, keep a parse only if its letters build the blogger's answer. Model extraction runs in small daily batches and stops when quota is low. Make updates incremental, and make every row removable by puzzle.
 
 **Done when:** no test puzzle's URL is in the lexicon, a second run adds nothing, and a hand check of 50 extracted parses is in the PR with its error rate.
 
@@ -115,7 +117,7 @@ Add `check_parse()`: walk the tree, run each node's check, join charades and con
 
 ### 11. New solving loop (Opus)
 
-Implement gather, propose, check, repair, answer. Two repairs at most, using the hints. Run the four evaluations on the development set, then compare with and without the code-only shortcut and keep whichever wins. Run the test set once.
+Implement gather, propose, check, repair, answer. Two repairs at most, using the hints, and 5 requests or fewer for a typical clue. Run model alone and model with tools on the development set, then try it without the code-only shortcut. Run the test set once.
 
 **Done when:** the PR shows model alone against model with tools. If the tools don't raise accuracy, say so: their value is then evidence and explanation, and the owner decides what to do.
 
@@ -170,6 +172,6 @@ For each wave:
 3. Send findings back to the same builder. After two rounds, bring it to the owner.
 4. Once the wave is merged, run the evaluation and note the result here.
 
-| Wave | Development set | Test set | Cost per clue |
+| Wave | Development set | Test set | Requests per clue |
 |---|---|---|---|
 | Baseline | | | |

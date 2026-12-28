@@ -12,11 +12,13 @@ Status: proposed 27 December 2026. The PRs that build it are in [plan.md](plan.m
 
 Occasional wrong answers are acceptable. Unbacked parts are not.
 
+Everything runs on free model tiers: Groq first, then Gemini when Groq runs out.
+
 ## What the research says
 
 | Finding | What we do about it |
 |---|---|
-| Reasoning matters most. On a 50-clue set, GPT-5.5 went from 52% without reasoning to 94% with it; Sonnet 5 at high effort reached at least 58% ([CrypticBench](https://github.com/Nat-Elder/cryptic-bench)). | Choose the model by measurement. Always score **the model alone** next to **the model with our tools**. |
+| Reasoning matters most. On a 50-clue set, GPT-5.5 went from 52% without reasoning to 94% with it; Sonnet 5 at high effort reached at least 58% ([CrypticBench](https://github.com/Nat-Elder/cryptic-bench)). | Give the model room to reason, even on a free tier. Always score **the model alone** next to **the model with our tools**. |
 | Code that checks parses can be too narrow. For the strongest models there, rejected derivations behind right answers were valid parses that the checker's grammar couldn't express. | Parses are trees, so techniques nest freely. Record "no tool for this" separately from "wrong". |
 | A checker is a poor way to *choose* answers. In a 2026 championship solver, a symbolic verifier's proofs alone solved 14% of clues, against 28% for taking the most frequent proposal ([Darmok](https://arxiv.org/pdf/2611.13557)). | The model chooses. Tools supply evidence, catch slips and feed back what failed. |
 | Asking for the wordplay helps. In the same system, dropping the explanation cut one model's accuracy by 2.86 points. | The model always submits a full parse, never a bare answer. |
@@ -31,7 +33,7 @@ These studies used different clues and models, so their numbers can't be compare
 - Its parse is a flat list, so a container inside a reversal can't be written down.
 - Homophones, double definitions and cryptic definitions have no check at all.
 - Scraped clues are used only for evaluation. The solver never sees them.
-- The free model quota allows about 7 hard clues a day, too few to measure a change.
+- A hard clue can take 14 requests, so Groq's free tier covers about 7 a day. That makes changes slow to measure.
 - Rules have piled up in `verify.py`, and `CLAUDE.md` is long enough to crowd out a coding agent's task.
 
 ## The parse
@@ -108,23 +110,29 @@ The third is how judgement comes in. The model decides that the entry fits, but 
 4. **Repair.** If something failed, the model sees the hints and tries again, twice at most.
 5. **Answer.** Return the best parse with its evidence, whatever its status.
 
-The code-only shortcut (tier 0) stays only if evaluation shows it saves cost without losing accuracy.
+**Budget:** aim for 5 model requests or fewer per clue, so a day's free quota goes further. Code looks up everything it can first, and the model can ask for several tools at once.
+
+The code-only shortcut (tier 0) costs no quota, so it stays unless evaluation shows it loses accuracy.
 
 ## Learning from clues
 
-- **Source:** Fifteensquared posts about Guardian puzzles, as now. They hold the clue, the answer and the explanation.
-- **Extract:** code reads what the blogger marked. A model turns the rest of the explanation into a parse, and the checker tests it.
+- **Source:** Fifteensquared posts about Guardian puzzles, as now. They hold the clue, the answer and the explanation. The site allows this scraping (confirmed by the owner).
+- **Extract:** code reads what the blogger marked, which costs no quota. A model turns the rest into parses, a few each day from quota left over, and the checker tests them.
 - **Store:** each definition, indicator, abbreviation and synonym goes into the lexicon with the clue it came from.
 - **Use:** lookups get richer, and the solver can see a few similar solved clues as examples.
 - **Hold out:** puzzles in the test set never enter the lexicon or the examples.
 
 ## Measuring
 
-- **Development set:** 200 clues, spread across techniques. Used freely.
-- **Test set:** 200 clues from puzzles published after the model's training cutoff. Run only at the end of a wave.
-- **Four runs:** model alone and model with tools, each with and without crossing letters.
-- **Report:** answer accuracy, share of answers fully valid, both by technique, and cost per clue.
-- **A change stays** if it improves one of these on the development set without clearly hurting another. With 200 clues, a gap of a few points is noise.
+Free quotas shape this, so runs are small and resume over several days.
+
+- **Checks without a model:** thousands of scraped clues, run by code alone. Every change to a check runs these first.
+- **Development set:** 30 clues, spread across techniques.
+- **Test set:** 50 clues from recent puzzles. Run once, after wave 4.
+- **Two runs:** model alone (one request per clue), and model with tools. Crossing letters are a separate, later run.
+- **One model per run.** The gateway may switch models in normal use, but a run is pinned to one, or the comparison means nothing.
+- **Report:** answer accuracy, share of answers fully valid, both by technique, and requests per clue.
+- **Reading results:** one clue is 3 points on the development set. Trust only large gaps, and look at the clues that changed.
 
 ## Skills
 
@@ -149,7 +157,5 @@ The current tutor stays and moves onto the new core. It gains a list of past cha
 
 | Decision | Needed before | Suggested default |
 |---|---|---|
-| Which model the solver uses, and a budget | the first baseline run | Compare two or three on 50 development clues, then pick. Groq's free tier can't run the evaluation. |
-| How the visual explanation looks | PR 13 | None: send a sketch or reference. |
-| Whether the chatbot is hosted for others | after PR 16 | Local, one user. Accounts and hosting would be a separate plan. |
-| Whether the Guardian's terms allow the use you want | publishing the bundle | Not checked: the terms page couldn't be opened. Nothing scraped is published in this plan. |
+| How the visual explanation looks | PR 13 | Pick from the sketched options. |
+| Whether the chatbot is hosted for others | after PR 16 | Local, one user. Hosting would be a separate plan, and it would need a paid Gemini key: Google's terms rule out its free tier in apps offered to people in the UK, the EEA or Switzerland ([terms](https://aistudio.google.com/docs/terms)). People who install the bundle use their own agent's model, so this doesn't affect them. |
