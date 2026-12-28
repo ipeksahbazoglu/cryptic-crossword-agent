@@ -8,7 +8,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from cryptic_agent.lexicon.store import Lexicon, LexiconNotFoundError
+from cryptic_agent.lexicon.store import Lexicon, LexiconNotFoundError, LexiconOutdatedError
 
 
 @pytest.fixture(scope="module")
@@ -38,3 +38,17 @@ def test_indicator_frequencies(lexicon: Lexicon) -> None:
 
 def test_words_newer_than_ukacd_are_known(lexicon: Lexicon) -> None:
     assert {"SELFIE", "PRECIS"} <= set(lexicon.extra_words())
+
+
+def test_dictionary_and_pronunciations(lexicon: Lexicon) -> None:
+    try:
+        shared = {p.sounds for p in lexicon.sounds("scene")} & {
+            p.sounds for p in lexicon.sounds("seen")
+        }
+        entries = lexicon.define("scenes")
+    except LexiconOutdatedError:
+        pytest.skip("lexicon built before these tables; run: uv run cryptic-agent ingest")
+    assert shared
+    assert lexicon.sounds("scene")[0].accent == "British"
+    assert entries and entries[0].lemma == "scene"
+    assert "run" in {e.lemma for e in lexicon.define("ran")}
