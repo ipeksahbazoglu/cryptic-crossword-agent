@@ -157,5 +157,5 @@ The current tutor stays and moves onto the new core. It gains a list of past cha
 
 | Decision | Needed before | Suggested default |
 |---|---|---|
-| How the visual explanation looks | PR 13 | Pick from the sketched options. |
+| How the visual explanation looks | PR 13 | Pick from the [four sketches](https://claude.ai/artifact/JQRfPqCrJfuxF3CQRK2NY2) (private link). |
 | Whether the chatbot is hosted for others | after PR 16 | Local, one user. Hosting would be a separate plan, and it would need a paid Gemini key: Google's terms rule out its free tier in apps offered to people in the UK, the EEA or Switzerland ([terms](https://aistudio.google.com/docs/terms)). People who install the bundle use their own agent's model, so this doesn't affect them. |
