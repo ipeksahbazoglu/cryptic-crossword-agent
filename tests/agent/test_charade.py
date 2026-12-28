@@ -2,7 +2,7 @@
 
 The miniature lexicon backs CAR + PET = CARPET with past clues (vehicle, motor -> CAR;
 favourite, dear -> PET; floor covering -> CARPET), all from one puzzle. Its thesaurus
-adds links no past clue has: automobile -> CAR, rug -> CARPET, and a rival, CARPAL.
+adds links no past clue has: automobile -> CAR, rug -> CARPET, and CARPAL.
 """
 
 from typing import Any
@@ -21,7 +21,7 @@ from cryptic_agent.tools.dictionary import Dictionary
 
 CLUE = "Vehicle favourite floor covering"
 CARPET = Dictionary(["carpet"])
-WITH_RIVAL = Dictionary(["carpet", "carpal"])
+WITH_CARPAL = Dictionary(["carpet", "carpal"])
 CARPET_PUZZLE = "https://times.example/2/"
 
 
@@ -104,16 +104,6 @@ def test_a_thesaurus_parse_does_not_hide_a_supported_one(lexicon: Lexicon) -> No
     ("clue", "ws"),
     [
         pytest.param(
-            "Automobile favourite floor covering",
-            sheet(step("Automobile", "CAR"), step("favourite", "PET")),
-            id="thesaurus-only part",
-        ),
-        pytest.param(
-            "Vehicle favourite rug",
-            sheet(*CAR_PET, definition="rug"),
-            id="thesaurus-only definition",
-        ),
-        pytest.param(
             "Favourite vehicle floor covering",
             sheet(*CAR_PET),
             id="parts out of clue order",
@@ -140,15 +130,35 @@ def test_a_thesaurus_parse_does_not_hide_a_supported_one(lexicon: Lexicon) -> No
         ),
     ],
 )
-def test_unproven_charades_stay_pencilled(lexicon: Lexicon, clue: str, ws: Worksheet) -> None:
+def test_charades_a_tool_does_not_back_stay_pencilled(
+    lexicon: Lexicon, clue: str, ws: Worksheet
+) -> None:
     assert by_verify(ws, clue, lexicon) == "pencilled"
     assert by_tier_0(clue, lexicon) is None
 
 
-def test_a_rival_known_only_to_the_thesaurus_blocks_the_answer(lexicon: Lexicon) -> None:
-    # "favourite" -> PAL and "floor covering" -> CARPAL are both thesaurus-only.
-    assert by_verify(sheet(*CAR_PET), CLUE, lexicon, WITH_RIVAL) == "pencilled"
-    assert by_tier_0(CLUE, lexicon, WITH_RIVAL) is None
+@pytest.mark.parametrize(
+    ("clue", "ws"),
+    [
+        pytest.param(
+            "Automobile favourite floor covering",
+            sheet(step("Automobile", "CAR"), step("favourite", "PET")),
+            id="a part",
+        ),
+        pytest.param(
+            "Vehicle favourite rug", sheet(*CAR_PET, definition="rug"), id="the definition"
+        ),
+    ],
+)
+def test_the_thesaurus_backs_a_charade(lexicon: Lexicon, clue: str, ws: Worksheet) -> None:
+    assert by_verify(ws, clue, lexicon) == "confirmed"
+    assert by_tier_0(clue, lexicon) == "CARPET"
+
+
+def test_two_backed_answers_are_left_to_the_model(lexicon: Lexicon) -> None:
+    # CAR + PAL = CARPAL is backed too, so code alone doesn't choose. Either parse stands.
+    assert by_tier_0(CLUE, lexicon, WITH_CARPAL) is None
+    assert by_verify(sheet(*CAR_PET), CLUE, lexicon, WITH_CARPAL) == "confirmed"
 
 
 @pytest.mark.parametrize(
@@ -164,8 +174,6 @@ def test_a_rival_known_only_to_the_thesaurus_blocks_the_answer(lexicon: Lexicon)
 def test_punctuation_between_words_does_not_matter(lexicon: Lexicon, clue: str) -> None:
     assert by_verify(sheet(*CAR_PET), clue, lexicon) == "confirmed"
     assert by_tier_0(clue, lexicon) == "CARPET"
-    assert by_verify(sheet(*CAR_PET), clue, lexicon, WITH_RIVAL) == "pencilled"
-    assert by_tier_0(clue, lexicon, WITH_RIVAL) is None
 
 
 @pytest.mark.parametrize(
@@ -187,23 +195,8 @@ def test_possessive_s_may_still_mean_is(lexicon: Lexicon) -> None:
 
 def test_the_search_does_not_skip_a_number(lexicon: Lexicon) -> None:
     for clue, found in ((CLUE, ["CARPET"]), (f"7 {CLUE}", []), ("Vehicle 7 favourite rug", [])):
-        charades = find_charades(clue, "6", CARPET, lexicon, strict=False)
+        charades = find_charades(clue, "6", CARPET, lexicon)
         assert [c.answer for c in charades] == found
-
-
-def test_crossing_letters_rule_out_a_rival(lexicon: Lexicon) -> None:
-    ws = sheet(*CAR_PET)
-
-    assert by_verify(ws, CLUE, lexicon, WITH_RIVAL, pattern="????E?") == "confirmed"
-    assert by_verify(ws, CLUE, lexicon, WITH_RIVAL, pattern="C?R???") == "pencilled"
-
-
-def test_an_excluded_puzzle_cannot_supply_a_rival(lexicon: Lexicon) -> None:
-    ws, dictionary = sheet(*CAR_PET), Dictionary(["carpet", "car mat"])
-    hidden = ("https://times.example/3/",)
-
-    assert by_verify(ws, CLUE, lexicon, dictionary) == "pencilled"
-    assert by_verify(ws, CLUE, lexicon, dictionary, exclude_urls=hidden) == "confirmed"
 
 
 def test_no_lexicon_no_charade() -> None:
@@ -248,10 +241,10 @@ def test_only_one_definition(lexicon: Lexicon) -> None:
     assert by_verify(ws, "For vehicle favourite floor covering", lexicon) == "pencilled"
 
 
-def test_an_anagram_is_not_a_supported_part(lexicon: Lexicon) -> None:
+def test_an_anagram_may_supply_a_part(lexicon: Lexicon) -> None:
     ws = sheet(step("arc", "CAR", "anagram"), step("favourite", "PET"))
 
-    assert by_verify(ws, "Arc favourite floor covering", lexicon) == "pencilled"
+    assert by_verify(ws, "Arc favourite floor covering", lexicon) == "confirmed"
 
 
 def test_what_a_part_may_supply(lexicon: Lexicon) -> None:
@@ -268,22 +261,19 @@ def test_an_excluded_puzzle_supplies_no_abbreviation(lexicon: Lexicon) -> None:
     assert accepted_letters("banger", lexicon, (CARPET_PUZZLE,)) == set()
 
 
-def test_a_rival_may_be_two_words(lexicon: Lexicon) -> None:
-    # (3,3): CAR PAL is as good as CAR PET, though neither is stored whole.
+def test_an_answer_may_be_two_words(lexicon: Lexicon) -> None:
+    # (3,3): CAR PET is real word by word, though it isn't stored whole.
     words = Dictionary(["car", "pet"])
     ws = sheet(*CAR_PET)
 
     assert verify(ws, CLUE, "3,3", words, lexicon=lexicon).status == "confirmed"
-    words_and_rival = Dictionary(["car", "pet", "pal"])
-    assert verify(ws, CLUE, "3,3", words_and_rival, lexicon=lexicon).status == "pencilled"
 
 
-def test_a_quote_after_the_possessive_does_not_hide_a_rival(lexicon: Lexicon) -> None:
+def test_a_quote_may_follow_the_possessive(lexicon: Lexicon) -> None:
     clue = "Vehicle ‘favourite’s’ floor covering"
     ws = sheet(CAR_PET[0], step("favourite’s", "PET"))
 
     assert by_verify(ws, clue, lexicon) == "confirmed"
-    assert by_verify(ws, clue, lexicon, WITH_RIVAL) == "pencilled"
 
 
 def test_the_first_parse_of_an_answer_is_kept(
@@ -293,6 +283,6 @@ def test_the_first_parse_of_an_answer_is_kept(
     later = DefinitionHit("CARPET", "floor covering", Span(2, 4), "thesaurus")
     monkeypatch.setattr(charade, "definition_hits", lambda *a, **k: iter([first, later]))
 
-    loose = find_charades(CLUE, "6", CARPET, lexicon, strict=False)
+    found = find_charades(CLUE, "6", CARPET, lexicon)
 
-    assert [c.definition.source for c in loose] == ["past clues (1)"]
+    assert [c.definition.source for c in found] == ["past clues (1)"]

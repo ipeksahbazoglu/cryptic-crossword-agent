@@ -415,7 +415,8 @@ def test_a_repeated_tool_call_is_answered_with_a_nudge_not_run_again(toolbox: To
 
 # --- when tier 2 goes wrong, tier 1's work is kept -----------------------------------
 
-DOUBTFUL = WORKSHEET | {"confidence": "pencilled"}  # tier 1's: right, but not confirmed
+# Tier 1's: right, but the definition is at the wrong end, so not confirmed.
+DOUBTFUL = WORKSHEET | {"definitions": [{"text": "crime", "position": "start"}]}
 MISFIT = WORKSHEET | {"answer": "CRIME"}  # tier 2's: the wrong length, so "unsure"
 UNREADABLE: list[Completion | Exception] = [
     text_reply("no idea"),

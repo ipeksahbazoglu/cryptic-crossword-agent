@@ -495,7 +495,7 @@ def test_thoughts_are_marked_as_thoughts(page: Page, action: str, text: str) -> 
 
     assert page.last["tentative"]
     assert "could be" in page.prompt() and "each part could be" in page.prompt()
-    assert "no past clue links" in page.prompt()  # why it wasn't proven
+    assert "no past clue or synonym links" in page.prompt()  # why it wasn't proven
     assert page.options == ["best_guess"]
 
 

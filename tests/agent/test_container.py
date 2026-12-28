@@ -2,7 +2,7 @@
 
 The invented lexicon's past clues give jacket -> COAT, pet -> CAT and, five letters or
 more, nothing; "nothing" -> O is a trusted abbreviation. Its thesaurus adds links no past
-clue has, which may only make rivals: garment -> COAT, moggy -> CAT.
+clue has: garment -> COAT, moggy -> CAT.
 """
 
 from collections.abc import Collection
@@ -12,8 +12,7 @@ import pytest
 
 from cryptic_agent.agent import assemble
 from cryptic_agent.agent.assemble import solve_by_code
-from cryptic_agent.agent.charade import find_charades
-from cryptic_agent.agent.container import explain_container, find_containers, letter_rivals
+from cryptic_agent.agent.container import explain_container, find_containers
 from cryptic_agent.agent.fastpass import fast_pass
 from cryptic_agent.agent.verify import Verdict, verify
 from cryptic_agent.agent.worksheet import Worksheet
@@ -124,6 +123,14 @@ def by_tier_0(clue: str = CLUE, lexicon: Lexicon | None = None, **kw: Any) -> st
             id="definition first",
         ),
         pytest.param("Cat—eating nothing in jacket", sheet(), id="words joined by a dash"),
+        pytest.param(
+            "Moggy eating nothing in jacket", sheet("Moggy nothing"), id="a part from the thesaurus"
+        ),
+        pytest.param(
+            "Cat eating nothing in garment",
+            sheet(definition="garment"),
+            id="a definition from the thesaurus",
+        ),
     ],
 )
 def test_a_supported_container_is_confirmed(clue: str, ws: Worksheet) -> None:
@@ -145,22 +152,9 @@ def test_a_supported_container_is_confirmed(clue: str, ws: Worksheet) -> None:
             id="indicator of something else",
         ),
         pytest.param(
-            "Moggy eating nothing in jacket",
-            sheet("Moggy nothing"),
-            id="thesaurus-only part",
-        ),
-        pytest.param(
-            "Cat eating nothing in garment",
-            sheet(definition="garment"),
-            id="thesaurus-only definition",
-        ),
-        pytest.param(
             "Cat eating nothing today in jacket",
             sheet(links=("today", "in")),
             id="leftover word that is not a link word",
-        ),
-        pytest.param(
-            "Cat nothing eating jacket", sheet(links=()), id="indicator not between the parts"
         ),
         pytest.param(
             "Cat eating nothing in cat jacket",
@@ -174,7 +168,7 @@ def test_a_supported_container_is_confirmed(clue: str, ws: Worksheet) -> None:
         ),
     ],
 )
-def test_unproven_containers_stay_pencilled(clue: str, ws: Worksheet) -> None:
+def test_containers_a_tool_does_not_back_stay_pencilled(clue: str, ws: Worksheet) -> None:
     assert by_verify(ws, clue) == "pencilled"
     assert by_tier_0(clue) is None
 
@@ -191,7 +185,7 @@ def test_the_inner_part_must_be_strictly_inside(letters: str) -> None:
     assert explain_container("cat nothing", letters, lore()) == []
     words = Dictionary([letters])
     lexicon = lore(past={"jacket": [letters]})
-    assert find_containers(CLUE, "4", words, lexicon, strict=False) == []
+    assert find_containers(CLUE, "4", words, lexicon) == []
 
 
 def test_which_part_is_inside_comes_from_the_letters() -> None:
@@ -202,58 +196,9 @@ def test_which_part_is_inside_comes_from_the_letters() -> None:
 
 
 def test_a_check_code_cannot_make_is_not_a_failure() -> None:
-    verdict = checked(sheet("Moggy nothing"), "Moggy eating nothing in jacket")
+    verdict = checked(sheet("Tabby nothing"), "Tabby eating nothing in jacket")
 
     assert verdict.failed() == []
-
-
-@pytest.mark.parametrize(
-    "rival",
-    [
-        # Each known only to the thesaurus: too weak to accept, enough to block.
-        pytest.param(
-            {"nothing": ["L"], "cat": ["COT"], "jacket": ["COLT"]},
-            id="container",
-        ),
-        pytest.param(
-            {"cat eating": ["BO"], "nothing": ["AT"], "jacket": ["BOAT"]},
-            id="charade",
-        ),
-    ],
-)
-def test_a_rival_blocks_the_answer(rival: dict[str, list[str]]) -> None:
-    lexicon = lore(thesaurus=rival)
-
-    assert by_verify(sheet(), lexicon=lexicon) == "pencilled"
-    assert by_tier_0(lexicon=lexicon) is None
-
-
-def test_a_rival_may_use_any_words_as_its_indicator() -> None:
-    # CO(L)T from "in" and "nothing", signalled by "cat": unknown, and not between them.
-    clue = "Cat in nothing for jacket"
-    ws = sheet("Cat nothing", "in", links=("for",))
-    rival = {"in": ["COT"], "nothing": ["L"], "jacket": ["COLT"]}
-
-    assert by_verify(ws, clue) == "confirmed"
-    assert by_verify(ws, clue, lore(thesaurus=rival)) == "pencilled"
-
-
-def test_a_long_word_as_it_is_only_makes_a_rival() -> None:
-    lexicon = lore(
-        past={"companion": ["FRIEND"]}, short={"right": ["R"]}, signals={"hugging": ["container"]}
-    )
-    clue, words = "Fiend hugging right companion", Dictionary(["friend"])
-
-    loose = find_containers(clue, "6", words, lexicon, strict=False)
-    assert [c.answer for c in loose] == ["FRIEND"]
-    assert find_containers(clue, "6", words, lexicon, strict=True) == []
-
-
-def test_crossing_letters_rule_out_a_rival() -> None:
-    lexicon = lore(thesaurus={"nothing": ["L"], "cat": ["COT"], "jacket": ["COLT"]})
-
-    assert by_verify(sheet(), lexicon=lexicon, pattern="??A?") == "confirmed"
-    assert by_tier_0(lexicon=lexicon, pattern="??A?") == "COAT"
 
 
 def test_an_excluded_puzzle_is_no_evidence() -> None:
@@ -285,31 +230,7 @@ def test_two_supported_answers_go_past_tier_0() -> None:
     lexicon = lore(past={"jacket": ["COAT", "COLT"], "cat": ["COT"]}, short={"nothing": ["O", "L"]})
 
     assert by_tier_0(lexicon=lexicon) is None
-    assert by_verify(sheet(), lexicon=lexicon) == "pencilled"
-
-
-@pytest.mark.parametrize(
-    ("clue", "steps"),
-    [
-        pytest.param(
-            "Cat eating nothing at first in jacket",
-            [step("Cat nothing", "eating"), step("at", "first", "A", mechanism="acrostic")],
-            id="beside another step",
-        ),
-        pytest.param(
-            "Tac stirring eating nothing in jacket",
-            [step("Tac", "stirring", "CAT", mechanism="anagram"), step("CAT", "eating")],
-            id="on an earlier step's letters",
-        ),
-    ],
-)
-def test_a_container_with_other_steps_is_not_checked(
-    clue: str, steps: list[dict[str, Any]]
-) -> None:
-    verdict = checked(sheet(wordplay=steps), clue)
-
-    assert verdict.status == "pencilled"
-    assert {c.name: c.passed for c in verdict.checks}["container is certain"] is None
+    assert by_verify(sheet(), lexicon=lexicon) == "confirmed"
 
 
 def test_a_container_of_an_earlier_steps_letters_is_unchecked() -> None:
@@ -329,8 +250,8 @@ def test_a_container_of_an_earlier_steps_letters_is_unchecked() -> None:
         pytest.param("Cat eating nothing today in jacket", id="leftover word"),
     ],
 )
-def test_the_strict_search_finds_only_what_verify_would_accept(clue: str) -> None:
-    assert find_containers(clue, "4", WORDS, lore(), strict=True) == []
+def test_the_search_finds_only_what_verify_would_accept(clue: str) -> None:
+    assert find_containers(clue, "4", WORDS, lore()) == []
 
 
 def test_an_excluded_puzzle_supplies_neither_part() -> None:
@@ -340,78 +261,36 @@ def test_an_excluded_puzzle_supplies_neither_part() -> None:
         assert explain_container(fodder, "COAT", lore(), (PUZZLE,)) == []
 
 
-SCRAP = "Scrap around in cut"
-SCRAP_WORDS = Dictionary(["joint", "scarp", "scrap"])
-
-
-def scrap(clue: str = SCRAP, **extra: dict[str, list[str]]) -> str:
-    """JO(IN)T, when "scrap" and "around" also make the anagram SCARP."""
-    known: dict[str, dict[str, list[str]]] = {
-        "past": {"scrap": ["JOT"], "cut": ["JOINT", "SCARP"]},
-        "signals": {"around": ["container", "anagram"]},
-    }
-    ws = sheet("Scrap in", "around", "cut", links=(), answer="JOINT")
-    ws = ws.model_copy(
-        update={"wordplay": [ws.wordplay[0].model_copy(update={"produces": "JOINT"})]}
+def test_a_container_may_sit_beside_other_steps() -> None:
+    lexicon = lore(past={"garments": ["COATS"]}, short={"small": ["S"], "nothing": ["O"]})
+    small = step("small", None, "S", mechanism="charade")
+    ws = sheet(
+        definition="garments",
+        links=("with",),
+        answer="COATS",
+        wordplay=[step("Cat nothing", "eating"), small],
     )
-    return verify(ws, clue, "5", SCRAP_WORDS, lexicon=lore(**known | extra)).status
+    clue = "Cat eating nothing with small garments"
+
+    assert verify(ws, clue, "5", Dictionary(["coats"]), lexicon=lexicon).status == "confirmed"
 
 
-def test_a_blocked_container_does_not_leave_its_rival_the_only_answer() -> None:
-    # The charade COL + T is supported too: verify() blocks COAT, so COLT must not win.
-    lexicon = lore(
-        past={"jacket": ["COAT", "COLT"], "cat eating": ["COL"]}, short={"nothing": ["O", "T"]}
-    )
-
-    assert [c.answer for c in find_charades(CLUE, "4", WORDS, lexicon, strict=True)] == ["COLT"]
-    assert by_verify(sheet(), lexicon=lexicon) == "pencilled"
-    assert by_tier_0(lexicon=lexicon) is None
-
-
-@pytest.mark.parametrize("clue", [SCRAP, "Scrap\u2014around in cut"])
-def test_a_rival_made_of_the_clues_own_letters_blocks_a_container(clue: str) -> None:
+def test_a_container_and_an_anagram_are_two_answers_for_the_model() -> None:
+    # "Scrap around in cut" is JO(IN)T and also an anagram, SCARP: code doesn't choose.
+    words = Dictionary(["joint", "scarp", "scrap"])
     lexicon = lore(
         past={"scrap": ["JOT"], "cut": ["JOINT", "SCARP"]},
         signals={"around": ["container", "anagram"]},
     )
-    found = fast_pass(clue, "5", SCRAP_WORDS, lexicon)
+    found = fast_pass("Scrap around in cut", "5", words, lexicon)
 
-    assert scrap(clue) == "pencilled"
-    assert solve_by_code(found, SCRAP_WORDS, lexicon) is None
-
-
-def test_a_letter_rival_needs_a_definition_an_indicator_and_only_links() -> None:
-    assert scrap(past={"scrap": ["JOT"], "cut": ["JOINT"]}) == "confirmed"
-    thesaurus = {"cut": ["SCARP"]}
-    past = {"scrap": ["JOT"], "cut": ["JOINT"]}
-    assert scrap(past=past, thesaurus=thesaurus) == "confirmed"  # as for any letter wordplay
-    assert scrap(signals={"around": ["container"]}) == "confirmed"
+    assert solve_by_code(found, words, lexicon) is None
 
 
-LONG = "one two three four five six seven"  # past the caps of the rival search
-
-
-def test_a_part_or_definition_the_rival_search_cannot_see_is_unchecked() -> None:
-    lexicon = lore(past={"jacket": ["COAT"], LONG: ["CAT", "COAT"]})
-    part = checked(sheet(f"{LONG} nothing"), f"{LONG} eating nothing in jacket", lexicon)
-    meaning = checked(sheet(definition=LONG), f"Cat eating nothing in {LONG}", lexicon)
-
-    assert (part.status, meaning.status) == ("pencilled", "pencilled")
-    assert part.failed() == meaning.failed() == []
-
-
-def test_a_container_has_exactly_one_definition() -> None:
-    # "For" is a link word, so no other rule objects to calling it a definition.
-    ends = [{"text": "jacket", "position": "end"}, {"text": "For", "position": "start"}]
-    lexicon = lore(past={"jacket": ["COAT"], "for": ["COAT"]})
-
-    assert by_verify(sheet(definitions=ends), f"For {CLUE}", lexicon) == "pencilled"
-
-
-def test_crossing_letters_reach_the_strict_search() -> None:
+def test_crossing_letters_reach_the_search() -> None:
     lexicon = lore(past={"jacket": ["COAT", "COLT"]}, short={"nothing": ["O"]})
 
-    assert find_containers(CLUE, "4", WORDS, lexicon, strict=True, pattern="??L?") == []
+    assert find_containers(CLUE, "4", WORDS, lexicon, pattern="??L?") == []
     assert by_tier_0(lexicon=lexicon, pattern="??L?") is None
 
 
@@ -429,18 +308,8 @@ def test_tier_0_passes_crossing_letters_to_both_searches(monkeypatch: pytest.Mon
     assert seen == {"find_charades": "C???", "find_containers": "C???"}
 
 
-def test_a_letter_rival_leaves_only_link_words() -> None:
-    lexicon = lore(past={"cut": ["SCARP"]}, signals={"around": ["anagram"]})
-
-    def rivals(clue: str) -> set[str]:
-        return letter_rivals(clue, "5", SCRAP_WORDS, lexicon, pattern=None, exclude_urls=())
-
-    assert rivals("Scrap around for cut") == {"SCARP"}
-    assert rivals("Scrap around today cut") == set()
-
-
-def test_a_rival_still_needs_some_word_as_its_indicator() -> None:
-    assert find_containers("Cat nothing jacket", "4", WORDS, lore(), strict=False) == []
+def test_the_search_needs_an_indicator() -> None:
+    assert find_containers("Cat nothing jacket", "4", WORDS, lore()) == []
 
 
 def test_no_lexicon_no_container() -> None:
