@@ -1,66 +1,75 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Guidance for coding agents working in this repository.
 
 ## Project
 
-An agent that solves UK cryptic crossword clues by searching a store of real, already-explained clues scraped from Fifteensquared, then verifying candidate answers mechanically. The owner is building it to learn LLM engineering, CI/CD and git practice. Claude writes the code; the owner makes the design decisions and reviews and merges the PRs.
+An agent that solves UK cryptic crossword clues and shows the evidence for each answer. It has a command-line solver, an MCP server and a tutor in the browser.
+The owner is building it to learn LLM engineering, CI/CD and git practice. It runs on free model tiers only.
 
-The design comes from `../CLAUDE_CODE_HANDOFF.md`. Its "Repo state" section is out of date; this file and the code are current. `../cryptic-agent-code/` is an earlier proof of concept built on a flat schema. It is superseded, so use it only as a reference, never as a template.
+## The one rule
+
+**Every part of an answer must rest on a tool's output.** Occasional wrong answers are acceptable; an answer with a part no tool backs must not be called confirmed.
+The model's own confidence never counts. Don't loosen the checks in `agent/verify.py` without tests: they are what this rule rests on.
+
+## Who does what
+
+- The owner makes the design decisions, and reviews and merges the PRs.
+- Agents write the code: one PR for each brief, editing only the files it owns. Never merge, force-push or push to `main`.
+- If the evidence contradicts an agreed rule or brief, stop and report it. Don't invent a new rule.
 
 ## Commands
 
 ```bash
-uv sync                                        # install deps + dev group into .venv
-uv run cryptic-agent --help                    # CLI: scrape|ingest|solve|eval
-uv run cryptic-agent scrape --category guardian/quick-cryptic   # -> data/raw/*.jsonl; reruns fetch only new posts
-uv run cryptic-agent solve --clue "Senator arranged crime" --enumeration 7 [--pattern T?E?S?N]
-uv run cryptic-agent chat [--port 8000]        # the tutor: a chat at http://127.0.0.1:8000
-uv run cryptic-agent eval --n 60 --seed 42 --name baseline   # resumable; results in data/runs/<name>.jsonl
-uv run cryptic-agent eval --n 60 --seed 42 --name baseline --report-only
-uv sync --group demo                           # then open demos/*.ipynb (kernel: .venv); outputs are stripped on commit
+uv sync                                       # install dependencies; do this first
 uv run ruff check . && uv run ruff format --check .
-uv run mypy src tests                          # strict, with the pydantic plugin
-uv run pytest                                  # tests never hit the network or an LLM
-uv run pytest tests/agent/test_verify.py::test_unexplained_clue_word   # single test
-uv run pre-commit run --all-files              # hooks call .venv/bin tools, so run `uv sync` first
-uv run cryptic-agent ingest                    # download sources (checksum-verified) + build data/lexicon/lexicon.sqlite (~1 min)
-uv run cryptic-agent db migrate                # create/update the tutor's tables (Postgres; safe to rerun)
-uv run cryptic-agent db prune                  # delete chats over 3 months old (the chat also does at start)
+uv run mypy src tests                         # strict
+uv run pytest                                 # database tests need Postgres, and skip without it
+uv run pytest tests/agent/test_verify.py::test_unexplained_clue_word   # one test
+uv run pre-commit run --all-files             # needs `uv sync` first
+uv run cryptic-agent --help                   # scrape|ingest|solve|mcp|chat|db|eval
+uv run cryptic-agent ingest                   # download the sources and build the lexicon (large download)
+uv run cryptic-agent scrape --category guardian        # fetch explained clues; reruns get only new posts
+uv run cryptic-agent solve --clue "Senator arranged crime" --enumeration 7   # [--pattern T?E?S?N] [--tokens]
+uv run cryptic-agent chat                     # the tutor at http://127.0.0.1:8000
+uv run cryptic-agent mcp                      # the tools over MCP (stdio)
+uv run cryptic-agent db migrate               # the tutor's Postgres tables; `db prune` deletes old chats
+uv run cryptic-agent eval --n 30 --seed 42    # spends model quota; resumes; add --report-only to only read it
+uv sync --group demo                          # then open demos/*.ipynb
 ```
 
-CI (`.github/workflows/ci.yml`) runs `uv sync --locked`, ruff, `mypy src tests`, runs `cryptic-agent ingest --source ukacd` (CI never downloads the 187 MB dataset, so real-lexicon tests skip there), and runs pytest. The `ci-gate` ruleset protects `main` only: CI must pass, and force pushes and deletions are blocked. Commits follow Conventional Commits. For stacked PRs, merge the lower PR, retarget the next one to `main`, and only then delete the merged branch; deleting it first makes GitHub close the dependent PR.
+`solve`, `chat` and `eval` (not with `--report-only`) need `GROQ_API_KEY` or `GEMINI_API_KEY`: see `.env.example`. Spend no model quota unless your task says so.
+Data lives in `data/`, or in `CRYPTIC_AGENT_DATA_DIR`. A new worktree has no data.
 
-## Architecture
+## Map
 
-The pipeline is **scrape → parse → (ingest the lexicon) → solve → eval**. Each stage reads the previous stage's output from `data/` (gitignored; override with `CRYPTIC_AGENT_DATA_DIR`).
+- `src/cryptic_agent/agent/`: the solver, its tools and the checks on a parse.
+- `src/cryptic_agent/llm/`: model clients and the gateway between free tiers.
+- `src/cryptic_agent/lexicon/`: downloads the reference data, builds it into SQLite and looks things up.
+- `src/cryptic_agent/tools/`: the dictionary and the letter checks.
+- `src/cryptic_agent/tutor/`: the browser chat.
+- `src/cryptic_agent/scraper/`: fetches Fifteensquared posts.
+- `src/cryptic_agent/extraction/`: reads clues out of those posts.
+- `src/cryptic_agent/evaluation/`: scores the solver on scraped clues.
+- `src/cryptic_agent/*.py`: CLI, settings, MCP server and shared helpers.
+- `tests/`: mirrors `src/cryptic_agent/`. `demos/`: notebooks. `docs/`: see below. `.claude/`: agent definitions and the solve skill.
 
-- **`models.py`:** the shared text helpers (`normalize_answer`, `normalize_phrase`, `enumeration_lengths`) and `RawPost`. Parsed clues are `ParsedClue` (`extraction/table_parser.py`); the solver's answer is a `Worksheet` (`agent/worksheet.py`).
-- **`jsonl.py`:** typed `read_jsonl(path, Model)` with `file:line` errors, an atomic `write_jsonl`, and `append_jsonl` for resumable jobs.
-- **`scraper/`:** `client.py` is a WordPress REST client that limits itself to 1 request/s (with an injectable clock and sleep), sends a User-Agent, and retries 429/5xx via urllib3 `Retry`. `clean.py` is pure HTML→`RawPost` conversion. `scrape.py` merges posts into the existing file by ID. **Bloggers mark clue parts with formatting.** For example, the Quick Cryptic legend says "the definition is in bold and underlined, the indicator is in red". `clean.py` keeps that formatting as `**bold**`, `<u>…</u>` and `<color=red>…</color>`, which plain markdownify would drop. It records formatting, not meaning: extraction reads each blogger's own legend.
-- **`lexicon/`:** third-party reference data, the solver's "experience".
-  - `sources.py` pins each source to a URL and SHA-256 and downloads it to `data/lexicon/sources/`. Nothing in `data/` is committed: the repo is public, and ODbL requires any published derived database to be ODbL too.
-  - Sources: UKACD (word list, BSD-style), Moby Thesaurus (public domain), and George Ho's cryptics dataset (660k past clues with definitions, charades and indicators; ODbL).
-  - `build.py` turns them into one SQLite file. Every mined row keeps `clue_ref` → `clue_refs.source_url`. `store.Lexicon` answers `definition_answers`, `synonyms`, `abbreviations` and `indicator_types` with support counts, and its `exclude_urls` hides given puzzles from every lookup. **Evaluation must use `exclude_urls`**, or the solver can look up the clue under test.
-  - About 1,300 UKACD entries lost their accents upstream ('pr\ufffdcis'). They are restored only when exactly one attested word fits the pattern, never guessed, so a repair can never add a non-word.
-  - Mined abbreviations need 3+ supporting clues, which filters noise like `a → GR`. `lexicon/data/abbreviations.tsv` is a hand-checked list that always counts (it adds "one → I", which the data misses).
-- **`tools/`:** the verification tools. `Dictionary.load()` (UKACD + well-attested past answers + repaired entries; 99.7% of real answers) gives O(1) membership and anagram lookup, indexed by sorted letters, and is passed in rather than kept as a global. `wordplay.py` has `find_anagrams`, `check_hidden_word`, `check_answer` (which checks multi-word answers word by word) and `reverse_letters`. Each returns a frozen pydantic result.
-- **`evaluation/run.py`:** a seeded sample of scraped clues, spread evenly across the blogger's wordplay labels; each result is appended to `data/runs/<name>.jsonl` as it finishes, so an interrupted run resumes; each clue's own puzzle, and any other puzzle that printed the same clue text, is passed as `exclude_urls`. The report gives accuracy by clue type, tier and verdict. Compare runs with the same `--n --seed` to measure a change.
-- **`mcp_server.py`:** `cryptic-agent mcp` serves the tools over MCP (stdio) for Claude: `fast_pass`, `verify_parse` (the only route to "confirmed") and every `Toolbox` tool, generated from the same registry so the Groq agent and MCP can't drift, plus a `solve_cryptic` prompt. Built on the SDK's low-level `Server` (mcp 2.x; `FastMCP` no longer exists). The SDK does not validate arguments, so `call_tool` checks each against its schema with jsonschema. **Nothing may write to stdout** (it carries the protocol): log to stderr. `.mcp.json` registers it for Claude Code, and `.claude/skills/solve-cryptic/` is the `/solve-cryptic <clue> (<enum>)` command: Claude Code splits MCP prompt arguments on spaces, so the prompt can't take a whole clue there.
-- **`tutor/`:** the browser tutor. `chat.py` holds conversations (one chat, many clues; each clue is a `Session`) and the turn loop and knows nothing about the web; `web.py` is the FastAPI layer over it, `static/` the page (all colours are variables at the top of `style.css`). **The model understands, reasons and talks; code only does string work, lookups and state.** A typed message costs two calls: `_read` (strict schema: what do they want?) and the reply; `_Doing` carries out the reading in between. Keep that a forced choice: as optional tools, the model skipped them. A step holding a clue typed in this message with its length is an own clue whatever it is called (`_is_own`), and a clue ending in "(5)" is opened even if no step holds it (`typed_clue`). Code introduces every new clue, and `typed.py` checks that an own clue, its length and letters were really typed. A typed request for the answer gets a fixed question first (`SHALL_I`); the button reveals at once. Every turn names the clue the page shows, and a stale one gets a 409. `leaks.py` keeps the answer, also of clues left unfinished, out of replies until it is solved or revealed, and a made-up clue is caught the same way (one rewording, then a fallback). `highlight.py` finds clue words, and `verify` alone turns an unknown parse into a known one, which is what offers the parts. The practice clues in `data/practice.json` are our own inventions; never add scraped ones.
-- **`tutor/store.py`:** all the tutor's SQL (Postgres, `CRYPTIC_AGENT_DATABASE_URL`; schema in `tutor/migrations/`, never edit an applied file). Chat writes only log a failure; with no database the chat runs in memory. Tests use a real Postgres and skip without one.
-- **`config.py` / `cli.py`:** nothing happens at import time. The CLI loads `.env` from the current directory, and each handler returns an exit code.
+## Conventions
 
-**`agent/`: the solver.** Its one rule: **every part of an answer must rest on a tool's output.** Occasional wrong answers are acceptable; an answer no tool backs is not.
-  - `tools.py`: `Toolbox` declares each tool once (name, description for the model, JSON parameters, function) over the dictionary and lexicon; `run()` returns compact JSON and turns bad calls into error results the model can read. `exclude_urls` flows into every lexicon lookup.
-  - `solver.py`: `Solver(strategy="tiered")` escalates to save tokens: **tier 0** code only (`assemble.py`: a STRONG fast-pass candidate with a recognised indicator, all leftover words in `LINK_WORDS`, or a charade or container whose parts lookups back; verified, and exactly one such answer, else escalate), **tier 1** one strict-schema call with the fast-pass evidence (skipped when the fast pass found no wordplay at all), **tier 2** the tool loop (at most `MAX_ROUNDS`, which the prompt states, answering via the `submit_answer` tool, told why tier 1 wasn't confirmed, and nudged rather than re-run when it repeats a tool call). A later tier runs only if the earlier one isn't confirmed. If tier 2 fails (anything but `RateLimitedError`), or its answer is "unsure" and tier 1's was "pencilled", tier 1's worksheet and verdict are returned, with a failure in `SolveResult.error`. `strategy="agent"` goes straight to tier 2, for comparisons. `SolveResult.tier` records where it was answered; every thought and tool call is a `Step`.
-  - `worksheet.py`: the model's full parse of the clue (definitions with positions, wordplay steps with indicator, fodder and produced letters, link words). The schema is hand-written for providers' strict mode; a test keeps it in sync with the pydantic model.
-  - `fastpass.py`: code-only candidates found before the model starts: definition spans at either end (past answers, thesaurus; a trailing 's also tried as "is") and wordplay from the clue's letters (anagrams, boundary-crossing hidden words, acrostics, alternations, literal reversals) with neighbouring indicators. A candidate is STRONG when a definition span and a separate wordplay span agree. Its summary opens the model's first message (`Solver(fast_pass=False)` / `--no-fast-pass` turns it off). It never confirms anything itself.
-  - `ledger.py`: every model call is a `"call"` step carrying its `Usage` (prompt, completion, and `reasoning_tokens`, the model's hidden thinking). `ledger(result)` lists them with a running total; rejected calls appear as rows with unknown cost. `solve --tokens` and `demos/03_tokens.ipynb` show it. Measured on a hard clue: about half the tokens are reasoning, and the worksheet calls are the most expensive.
-  - `charade.py`: explains an answer as parts joined in clue order (CAR + PET = CARPET) from lexicon evidence. `accepted_answers` (the definition: past clues and the thesaurus) and `accepted_letters` (a part: the same, an abbreviation, or one clue word of up to 3 letters as is) are the only place that decides what counts. `charade_words` must split a clue as `normalize_phrase` does.
-  - `container.py`: explains an answer as one part's letters strictly inside the other's (C(O)AT = COAT), on the same evidence plus an indicator that past clues used for a container. Direction is never assumed ("in" and "about" go both ways), so both ways round are tried.
-  - `verify.py`: code re-checks the worksheet. **confirmed** needs all of: the answer fits the enumeration (and `--pattern`) and is a real word; the definitions sit where claimed, and none is a cross-reference ("See 12", "7 down"); a lookup links every definition to the answer (`accepted_answers`, respecting `exclude_urls`), because letters don't give meaning ("Star back for planet" is RATS); **every** wordplay step is backed by the tool for its technique and produces letters; the pieces join into the answer, with charade parts in clue order; and every clue word, and every sign like £, is used exactly as often as it appears (&lit is the one exception), with only genuine link words (`is_link`) left over. The model's own confidence doesn't count. Steps of different techniques can be mixed. A step may work on an earlier step's letters (its fodder is that step's `produces`): it needs its own indicator, and the pieces that must join are the steps nothing later works on. No tool covers a homophone, a double or cryptic definition, a sign or number in the fodder, or a deletion or reversal of a synonym yet: those are unchecked (`None`), never failed, and keep the answer **pencilled** (fits, but a part has no tool behind it). **unsure** means it doesn't fit.
+- The repo is public. Never commit scraped data or anything from `data/`, and never put scraped clues in tests or `tutor/data/practice.json`. Invent clues.
+- Evaluation must pass `exclude_urls` to every past-clue lookup, or the solver can look up the clue under test.
+- The MCP server must never write to stdout, which carries the protocol. Log to stderr.
+- Tests never use the network or a model. Use `ScriptedLLM` or a mock transport.
+- Never edit an applied migration in `tutor/migrations/`; add a new one.
+- Commit with Conventional Commits. CI must pass before a merge into `main`.
+- Stacked PRs: merge the lower one, retarget the next to `main`, then delete the merged branch. Deleting it first makes GitHub close the dependent PR.
 
-**LLM providers: free tiers only.** `llm/gateway.py` (`make_gateway()`) is what the CLI uses: Groq first, then Gemini (`llm/gemini.py`) when Groq raises `RateLimitedError`, for `REST_SECONDS`; `RequestTooLargeError` moves on for that request only, and other errors go to the caller. `CRYPTIC_AGENT_MODELS` sets the order, or pins one for a fair eval; `ResultRow.models` records who answered. Gemini needs its thought signature back on each tool call (`ToolCall.extra`), or a placeholder on calls another model made, and `GroqClient` strips both.
+## More
 
-**Groq**, model `openai/gpt-oss-120b` (`config.MODEL`; key in `.env` as `GROQ_API_KEY`). `llm/client.py` defines a provider-neutral `LLMClient` protocol (OpenAI-style messages in, `Completion` with text, tool calls, usage and the model's separate `reasoning` out). `GroqClient` implements it: it paces requests with `TokenBudget` using the `x-ratelimit-*` headers (free tier, per model: 8,000 tokens/min, 10 requests/min, **100 requests/day** (seen in Groq's own response headers on 25 December 2026), and 200,000 tokens/day, which no header reports. Requests are the tighter limit: a hard clue can take up to 14), and the SDK retries 429/5xx. Errors are typed: `LLMError` > `StructuredOutputError` / `InvalidToolCallError` (recoverable; the solver retries or tells the model) / `RequestTooLargeError` (413: tier 2 stops its loop and asks for the worksheet with older tool results cut) / `RateLimitedError` (out of quota: the solver re-raises it and evaluation stops so it can resume, never recording it as a clue's result). Tests use `ScriptedLLM` or an `httpx.MockTransport`, never the real API. Groq has no embeddings API, so any embeddings must be local.
+| Read | When |
+|---|---|
+| [docs/spec.md](docs/spec.md) | before deciding what something should do: the goal, the parse, the rule and the techniques |
+| [docs/plan.md](docs/plan.md) | before starting a PR: your brief, the files you own and the rules for builders |
+| [docs/architecture.md](docs/architecture.md) | before changing a module: read its section, and update it with the change |
+| [docs/harness-internals.md](docs/harness-internals.md) | to follow the solver, the checks or a tutor turn function by function |
+| [docs/tutor-scope.md](docs/tutor-scope.md) | before changing how the tutor behaves: its flows, rules and data retention |
