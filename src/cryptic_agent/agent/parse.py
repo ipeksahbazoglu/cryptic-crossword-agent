@@ -26,6 +26,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    field_validator,
     model_serializer,
     model_validator,
 )
@@ -66,6 +67,7 @@ Technique = Literal[
 TECHNIQUES: tuple[Technique, ...] = tuple(t for t in get_args(Technique) if t != "definition")
 
 _MANY = 99
+_MAX_DEPTH = 20  # real clues need about 5; this keeps bad input off Python's recursion limit
 # Operation -> fewest and most children, with the order they come in.
 CHILDREN: dict[Technique, tuple[int, int]] = {
     "charade": (2, _MANY),  # in answer order, even if the clue has them in another
@@ -79,6 +81,8 @@ CHILDREN: dict[Technique, tuple[int, int]] = {
     "letter_move": (1, 1),
     "homophone": (1, _MANY),  # the words that sound like it
     "spoonerism": (1, _MANY),  # the words before their sounds are swapped
+    # The reread node must carry the reading. A child that means those words ("attacker" ->
+    # the rapist) has the same letters, and may repeat the reading to look its meaning up.
     "reread": (1, _MANY),
     "and_lit": (1, 1),  # the clue's real wordplay
 }
@@ -90,8 +94,9 @@ WHOLE_CLUE: tuple[Technique, ...] = ("and_lit", *DEFINITIONS_ONLY)
 # --- clue words --------------------------------------------------------------------
 
 # A trailing 's is its own word: in "Cat's eating nothing", CAT is "Cat" and 's is a link.
+# So is one with nothing before it, since that is how a link or phrase names it.
 _TOKEN = re.compile(
-    r"(?<=[a-z0-9])'s(?![a-z0-9])|[a-z0-9]+(?:'(?!s(?![a-z0-9]))[a-z0-9]+)*|[^\sa-z0-9]"
+    r"(?:(?<=[a-z0-9])|(?<!\S))'s(?![a-z0-9])|[a-z0-9]+(?:'(?!s(?![a-z0-9]))[a-z0-9]+)*|[^\sa-z0-9]"
 )
 
 
@@ -118,6 +123,9 @@ class Words(BaseModel):
 
     "of ... for" is an instruction in two places. `nth` picks one when the clue repeats
     them: "the^2" is the second "the". Written as that one string in JSON.
+
+    Whole words only: "I" is not found in "I'm", nor "Gates" in "Gateshead". Each part that
+    uses such a word names all of it, which counts as a word used twice: a note, not a fault.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -211,7 +219,7 @@ class Quote(_Frozen):
 
 class Definition(_Frozen):
     words: Words
-    position: Literal["start", "end", "whole"]
+    position: Literal["start", "middle", "end", "whole"]  # middle: of three definitions
     quotes: tuple[Quote, ...] = ()
 
 
@@ -223,6 +231,11 @@ class _NodeFields(_Frozen):
     reading: str | None = None  # the letters as words, where spacing matters: "the rapist"
     quotes: tuple[Quote, ...] = ()
     note: str | None = None  # the model's reason. Never evidence.
+
+    @field_validator("words", "indicator", "reading", mode="before")
+    @classmethod
+    def _blank_is_none(cls, value: Any) -> Any:
+        return None if isinstance(value, str) and not value.strip() else value
 
     @model_validator(mode="after")
     def _reading_spells_the_letters(self) -> Self:
@@ -242,7 +255,10 @@ class Node(_NodeFields):
         if name in CHILDREN:
             fewest, most = CHILDREN[name]
             if self.words:
-                raise ValueError(f"{name} works on its children: put {self.words} in a child")
+                raise ValueError(
+                    f"{name} works on its children: put {self.words} in a child, such as a "
+                    "literal, or a synonym with the letters it stands for"
+                )
             if not fewest <= count <= most:
                 need = f"{fewest}" if fewest == most else f"{fewest} or more"
                 raise ValueError(f"{name} has {count} children, but needs {need}")
@@ -261,6 +277,13 @@ class Node(_NodeFields):
         for child in self.children:
             yield from cast(Self, child).walk()  # a CheckedNode's children are CheckedNodes
         yield self
+
+
+class DefinitionNode(Node):
+    """A definition as its check gets it (checks.Context.definition_node)."""
+
+    technique: Technique = "definition"
+    position: Literal["start", "middle", "end", "whole"]
 
 
 def _check_whole_clue(root: Node, definitions: Collection[Definition]) -> None:
@@ -301,8 +324,10 @@ class Evidence(_Frozen):
 
     @model_validator(mode="after")
     def _backing_is_shown(self) -> Self:
-        if self.result == "backed" and not (self.tool and self.output):
-            raise ValueError("backed needs the tool and its output")
+        if self.result != "no_tool" and not (self.tool and self.call):
+            raise ValueError(f"{self.result} needs the tool and what it was asked")
+        if self.result == "backed" and not self.output:
+            raise ValueError("backed needs the tool's output")
         return self
 
 
@@ -342,6 +367,8 @@ class CheckedParse(Parse):
     def _valid_means_backed(self) -> Self:
         if self.status == "valid" and (self.problems or self.unbacked()):
             raise ValueError("valid needs every part backed and no problems")
+        if self.status == "valid" and self.wordplay.letters != self.answer:
+            raise ValueError(f"valid needs wordplay for {self.answer}, not {self.wordplay.letters}")
         return self
 
 
@@ -381,8 +408,9 @@ def flatten(parse: Parse) -> FlatParse:
 def unflatten(flat: FlatParse) -> Parse:
     """The tree. Raises ValueError, worded for the model, if the nodes don't form one.
 
-    An operation given clue words and no children gets the literal child they stand for:
-    models write "anagram of Senator" as one node, and it can mean only one thing.
+    Models write "anagram of Senator" as one node. If the words' own letters can make the
+    node's, it gets the literal child they stand for. Otherwise ("rodents" reversed is STAR)
+    the words are a synonym only the model can name, so the node is refused.
     """
     if not flat.nodes:
         raise ValueError("no wordplay nodes")
@@ -404,11 +432,13 @@ def unflatten(flat: FlatParse) -> Parse:
 
     built: set[int] = set()
 
-    def build(node: FlatNode) -> Node:
+    def build(node: FlatNode, depth: int = 1) -> Node:
+        if depth > _MAX_DEPTH:
+            raise ValueError(f"nodes are more than {_MAX_DEPTH} deep")
         built.add(node.id)
         fields = {name: getattr(node, name) for name in _NodeFields.model_fields}
-        children = tuple(build(by_id[child]) for child in node.children)
-        if node.words and not children and node.technique in CHILDREN:
+        children = tuple(build(by_id[child], depth + 1) for child in node.children)
+        if node.words and not children and _can_make(node.technique, node.words, node.letters):
             children = (_literal(node.words),)
             fields["words"] = None
         return Node(**fields, children=children)
@@ -419,6 +449,28 @@ def unflatten(flat: FlatParse) -> Parse:
         circle = ", ".join(str(i) for i in by_id if i not in built)
         raise ValueError(f"nodes {circle} form a cycle: a node can't be under itself")
     return Parse(answer=flat.answer, definitions=flat.definitions, wordplay=root, links=flat.links)
+
+
+def _can_make(technique: Technique, words: Words, made: str) -> bool:
+    """Could this operation turn the words' own letters into `made`? No for sounds, which
+    letters can't settle."""
+    letters = normalize_answer(words.text)
+    match technique:
+        case "anagram" | "letter_move":
+            return sorted(letters) == sorted(made)
+        case "hidden_word":
+            return made in letters or made[::-1] in letters
+        case "reversal":
+            return letters[::-1] == made
+        case "letter_selection" | "deletion":
+            return _drops_to(letters, made)
+        case "substitution":
+            changed = sum(a != b for a, b in zip(letters, made, strict=False))
+            return len(letters) == len(made) and changed == 1
+        case "reread":
+            return letters == made
+        case _:
+            return False
 
 
 def _literal(words: Words) -> Node:
@@ -450,7 +502,7 @@ _ANSWER_AND_DEFINITIONS: dict[str, Any] = {
         "items": _strict(
             {
                 "words": STRING,
-                "position": {"type": "string", "enum": ["start", "end", "whole"]},
+                "position": {"type": "string", "enum": ["start", "middle", "end", "whole"]},
                 "quotes": _QUOTES,
             }
         ),

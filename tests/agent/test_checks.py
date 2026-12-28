@@ -39,7 +39,7 @@ def check_quote(node: Node, context: Context) -> Evidence:
         entry = context.define(quote.phrase).get(quote.entry, "")
         if normalize_phrase(quote.text) in normalize_phrase(entry):
             return Evidence(result="backed", tool="define", call=quote.phrase, output=quote.text)
-    return Evidence(result="failed", tool="define")
+    return Evidence(result="failed", tool="define", call=node.letters)
 
 
 def module(name: str, **contents: object) -> ModuleType:
@@ -77,13 +77,13 @@ def test_modules_in_the_folder_are_found(
     folder = tmp_path_factory.mktemp("checks")
     (folder / "dummy_for_test.py").write_text(
         "from cryptic_agent.agent.parse import Evidence\n"
-        "CHECKS = {'other': lambda node, context: Evidence(result='failed', hint='found')}\n"
+        "CHECKS = {'other': lambda node, context: Evidence(result='no_tool', note='found')}\n"
     )
     (folder / "_helper.py").write_text("raise RuntimeError('helpers are not loaded')\n")
     monkeypatch.setattr(checks, "__path__", [str(folder)])
     load_checks.cache_clear()
     try:
-        assert run_check(Node(technique="other", letters="A"), CONTEXT).hint == "found"
+        assert run_check(Node(technique="other", letters="A"), CONTEXT).note == "found"
     finally:
         load_checks.cache_clear()
         sys.modules.pop(f"{checks.__name__}.dummy_for_test", None)
@@ -129,6 +129,11 @@ def test_a_definition_is_checked_like_a_node_and_its_quote_is_carried() -> None:
     assert run_check(substitute(2, "takes another's place"), context, table).result == "failed"
     assert run_check(substitute(1, "an invented quote"), context, table).result == "failed"
     assert run_check(real, CONTEXT, table).result == "no_tool"
+
+
+def test_a_definitions_check_can_see_it_is_the_whole_clue() -> None:
+    definition = Definition(words=Words.of("Rodents returning"), position="whole")
+    assert CONTEXT.definition_node(definition).position == "whole"
 
 
 @pytest.mark.parametrize("enumeration", ["", "7", "3,3", "5'2"])

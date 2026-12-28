@@ -106,7 +106,29 @@ CAR = parse(
     op("deletion", "CAR", leaf("synonym", "Rug", "CARPET"), indicator="at 50% off"),
     links=("for",),
 )
-EXAMPLES = [(COATS_CLUE, COATS), (STRAP_CLUE, STRAP), (LEVEL_CLUE, LEVEL), (CAR_CLUE, CAR)]
+# Uses every optional field: a quote on a definition and on a node, a reading and a note.
+QUOTE = {"phrase": "legend", "entry": 2, "text": "a very famous person"}
+LEGEND_CLUE = "Star foot"
+LEGEND = Parse.model_validate(
+    {
+        "answer": "LEGEND",
+        "definitions": [{"words": "Star", "position": "start", "quotes": [QUOTE]}],
+        "wordplay": op(
+            "reread",
+            "LEGEND",
+            leaf("synonym", "foot", "LEGEND", reading="leg end", quotes=[QUOTE], note="a foot"),
+            reading="leg end",
+            note="the end of a leg",
+        ),
+    }
+)
+EXAMPLES = [
+    (COATS_CLUE, COATS),
+    (STRAP_CLUE, STRAP),
+    (LEVEL_CLUE, LEVEL),
+    (CAR_CLUE, CAR),
+    (LEGEND_CLUE, LEGEND),
+]
 
 
 @pytest.mark.parametrize(("clue", "tree"), EXAMPLES)
@@ -143,6 +165,17 @@ def test_numbers_signs_and_a_trailing_s_are_words() -> None:
     )  # fmt: skip
     assert locate(CAR_CLUE, Words.of("at 50% off")) == (1, 2, 3, 4)
     assert locate("Cat's eating nothing", Words.of("Cat")) == (0,)
+
+
+@pytest.mark.parametrize("text", ["'s", "’s", "'s eating"])
+def test_a_trailing_s_can_be_named_alone(text: str) -> None:
+    at = locate("Cat’s eating nothing", Words.of(text))
+    assert at == ((1, 2) if "eating" in text else (1,))
+
+
+def test_part_of_a_word_is_not_found() -> None:
+    assert locate("I'm in Gateshead", Words.of("I")) is None
+    assert locate("I'm in Gateshead", Words.of("Gates")) is None
 
 
 def test_a_repeated_word_says_which_one_it_is() -> None:
@@ -208,6 +241,7 @@ def test_every_technique_has_a_shape_the_types_accept() -> None:
     ("wordplay", "error"),
     [
         (op("container", "CAT", leaf("literal", "cat", "CAT")), "container has 1 children"),
+        (op("container", "CAT", *[leaf("literal", "cat", "CAT")] * 3), "container has 3 children"),
         (op("anagram", "ACT", words="cat"), "put cat in a child"),
         (op("anagram", "ACT"), "anagram has 0 children"),
         (op("synonym", "CAT", leaf("literal", "cat", "CAT")), "can't have children"),
@@ -227,6 +261,19 @@ def test_every_technique_has_a_shape_the_types_accept() -> None:
 def test_malformed_trees_are_refused(wordplay: dict[str, Any], error: str) -> None:
     with pytest.raises(ValueError, match=error):
         parse("CAT", [("pet", "end")], wordplay)
+
+
+def test_three_definitions_can_be_placed() -> None:
+    places = [("Flat", "start"), ("even", "middle"), ("storey", "end")]
+    tree = parse("LEVEL", places, {"technique": "double_definition", "letters": "LEVEL"})
+    form = json.loads(flatten(tree).model_dump_json())
+    jsonschema.validate(form, FLAT_PARSE_SCHEMA)
+    assert unflatten(FlatParse.model_validate(form)) == tree
+
+
+def test_blank_optional_fields_mean_none() -> None:
+    node = Node.model_validate(leaf("literal", "cat", "CAT", indicator="", reading=" "))
+    assert (node.indicator, node.reading) == (None, None)
 
 
 # --- the flat form -----------------------------------------------------------------
@@ -279,6 +326,52 @@ def test_an_operation_on_plain_clue_words_gets_its_literal_child() -> None:
     root = unflatten(form).wordplay
     assert root.words is None
     assert [(c.technique, c.letters) for c in root.children] == [("literal", "SENATOR")]
+
+
+def one_node(technique: str, words: str, letters: str) -> FlatParse:
+    node = FlatNode.model_validate({"id": 1, **leaf(technique, words, letters, reading=letters)})
+    return flat().model_copy(update={"answer": letters, "nodes": (node,)})
+
+
+@pytest.mark.parametrize(
+    ("technique", "words", "letters"),
+    [
+        ("reversal", "rats", "STAR"),
+        ("hidden_word", "some cats even", "SEVEN"),
+        ("letter_selection", "cold and tired", "CAT"),
+        ("deletion", "goat", "OAT"),
+        ("substitution", "goat", "BOAT"),
+        ("letter_move", "able", "BALE"),
+        ("reread", "leg end", "LEGEND"),
+    ],
+)
+def test_words_whose_letters_make_the_result_become_a_literal(
+    technique: str, words: str, letters: str
+) -> None:
+    (child,) = unflatten(one_node(technique, words, letters)).wordplay.children
+    assert (child.technique, str(child.words)) == ("literal", words)
+
+
+@pytest.mark.parametrize(
+    ("technique", "words", "letters"),
+    [
+        ("homophone", "noticed", "SCENE"),
+        ("reversal", "rodents", "STAR"),
+        ("anagram", "animal", "ACT"),
+        ("deletion", "rug", "CAR"),
+        ("substitution", "vessel", "GOAT"),
+        ("container", "cat", "COAT"),
+    ],
+)
+def test_words_that_must_be_a_synonym_are_refused(technique: str, words: str, letters: str) -> None:
+    with pytest.raises(ValueError, match=f"put {words} in a child.*synonym"):
+        unflatten(one_node(technique, words, letters))
+
+
+def test_nodes_nested_too_deep_are_refused() -> None:
+    chain = [(i, (i + 1,)) for i in range(1, 3000)]
+    with pytest.raises(ValueError, match="more than 20 deep"):
+        unflatten(flat(*chain, (3000, ())))
 
 
 def test_schemas_match_the_types_and_are_strict() -> None:
@@ -342,8 +435,24 @@ def test_valid_cannot_be_claimed_without_backing() -> None:
         checked(COATS, BACKED, status="valid", problems=("no role: with",))
     assert len(checked(COATS, NO_TOOL, status="partly_backed").unbacked()) == 6
     checked(COATS, BACKED, status="valid", notes=("small is used twice",))
-    with pytest.raises(ValueError, match="tool and its output"):
-        Evidence(result="backed", tool="thesaurus")
+    dog = COATS.model_copy(update={"answer": "DOG"})
+    with pytest.raises(ValueError, match="wordplay for DOG, not COATS"):
+        checked(dog, BACKED, status="valid")
+    checked(dog, BACKED, status="partly_backed")
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"result": "backed", "tool": "thesaurus", "call": "garments"},
+        {"result": "backed", "tool": "thesaurus", "output": "coats"},
+        {"result": "failed", "tool": "thesaurus"},
+        {"result": "failed", "call": "garments"},
+    ],
+)
+def test_evidence_names_its_tool_and_call(fields: dict[str, str]) -> None:
+    with pytest.raises(ValueError, match="needs the tool"):
+        Evidence.model_validate(fields)
 
 
 # --- old worksheets ----------------------------------------------------------------

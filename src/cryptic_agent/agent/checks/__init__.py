@@ -22,7 +22,9 @@ What a check can rely on:
   - The node has the right parts for its technique (parse.CHILDREN), and letters are A-Z.
   - `node.words` and `node.indicator` are as printed ("at 50% off"). `parse.clue_tokens`
     splits them, keeping numbers and signs; `parse.locate` says where they are in the clue.
-  - A definition arrives as a node with technique "definition", the answer as its letters.
+  - A definition arrives as a DefinitionNode: technique "definition", the answer as its
+    letters, and its `position` ("whole" for an &lit).
+  - `backed` and `failed` both name the tool and its `call`; `backed` also needs its output.
   - `no_tool` means code can't tell (no data, no entry). `failed` means it looked and it's wrong.
   - Pass `context.exclude_urls` to every lookup of past clues.
 
@@ -38,7 +40,7 @@ from functools import cache
 from types import ModuleType
 from typing import Any, get_args
 
-from cryptic_agent.agent.parse import Definition, Evidence, Node, Technique
+from cryptic_agent.agent.parse import Definition, DefinitionNode, Evidence, Node, Technique
 from cryptic_agent.lexicon.store import Lexicon
 from cryptic_agent.models import enumeration_lengths
 from cryptic_agent.tools.dictionary import Dictionary
@@ -63,10 +65,10 @@ class Context:
     sounds: Callable[[str], Any] | None = None  # pronunciations with their accent
     setter: str | None = None  # the setter's name, if known: "me" can mean it
 
-    def definition_node(self, definition: Definition) -> Node:
+    def definition_node(self, definition: Definition) -> DefinitionNode:
         """A definition as the node its check gets: its words should mean the answer."""
-        return Node(
-            technique="definition",
+        return DefinitionNode(
+            position=definition.position,
             words=definition.words,
             letters=self.answer,
             reading=self._spaced_answer(),
