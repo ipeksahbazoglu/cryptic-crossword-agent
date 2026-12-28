@@ -47,6 +47,8 @@ def compare(before: Sequence[ResultRow], after: Sequence[ResultRow]) -> Comparis
 
 def format_comparison(found: Comparison) -> str:
     lines = [f"Clues in both runs: {found.shared}"]
+    if not found.shared:
+        lines.append("WARNING: the runs share no clues, so there is nothing to compare.")
     if found.only_before or found.only_after:
         lines.append(f"  only in the first: {found.only_before}, second: {found.only_after}")
     for title, change in (("Right", found.right), ("Fully backed", found.backed)):

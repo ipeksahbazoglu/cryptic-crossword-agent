@@ -14,15 +14,16 @@ is hidden from every lexicon lookup (`exclude_urls`), so the solver can never lo
 the clue it is being tested on.
 """
 
+import json
 import logging
 import random
 import time
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict
 
@@ -31,10 +32,71 @@ from cryptic_agent.agent.tools import Toolbox
 from cryptic_agent.extraction.table_parser import ParsedClue, parse_clues
 from cryptic_agent.jsonl import append_jsonl, read_jsonl
 from cryptic_agent.lexicon.store import Lexicon
-from cryptic_agent.llm.client import RateLimitedError
+from cryptic_agent.llm.client import (
+    Completion,
+    Effort,
+    InvalidToolCallError,
+    LLMClient,
+    LLMError,
+    Message,
+    RateLimitedError,
+    RequestTooLargeError,
+    StructuredOutputError,
+)
 from cryptic_agent.models import RawPost, normalize_phrase
 
 logger = logging.getLogger(__name__)
+
+# Technique names for the clues in the fixed sets, labelled by hand from the bloggers'
+# explanations: the parser's hints leave most of them "unmarked".
+LABELS_FILE = Path(__file__).with_name("labels.json")
+
+
+def load_labels() -> dict[str, list[str]]:
+    labels: dict[str, list[str]] = json.loads(LABELS_FILE.read_text(encoding="utf-8"))
+    return labels
+
+
+class ProviderFailedError(RuntimeError):
+    """The provider failed (network, key, server), which says nothing about the clue.
+
+    Not an LLMError, so the solver can't catch it and hand back a result to be saved.
+    """
+
+
+@dataclass
+class StopOnProviderFailure:
+    """An LLMClient for evaluation runs. The model's own bad replies and quota errors
+    reach the solver as usual; anything else stops the run."""
+
+    llm: LLMClient
+
+    def complete(
+        self,
+        messages: Sequence[Message],
+        *,
+        tools: Sequence[Mapping[str, Any]] | None = None,
+        json_schema: Mapping[str, Any] | None = None,
+        max_tokens: int = 4096,
+        effort: Effort | None = None,
+    ) -> Completion:
+        try:
+            return self.llm.complete(
+                messages,
+                tools=tools,
+                json_schema=json_schema,
+                max_tokens=max_tokens,
+                effort=effort,
+            )
+        except (
+            RateLimitedError,
+            RequestTooLargeError,
+            StructuredOutputError,
+            InvalidToolCallError,
+        ):
+            raise
+        except LLMError as exc:
+            raise ProviderFailedError(str(exc)) from exc
 
 
 class SolvesClues(Protocol):
@@ -62,6 +124,7 @@ class ResultRow(BaseModel):
     tier: int | None = None  # 0 code only, 1 one model call, 2 the agent
     models: list[str] = []  # every model that replied: more than one spoils a comparison
     requests: int | None = None  # model calls, refused ones too; None in older runs
+    settings: str = ""  # mode and whatever else changes how it solves; "" in older runs
 
 
 def clue_key(clue: ParsedClue) -> str:
@@ -174,6 +237,7 @@ def run_evaluation(
     *,
     reveal_every: int | None = None,
     on_row: Callable[[ResultRow, int, int], None] | None = None,
+    settings: str = "",
 ) -> list[ResultRow]:
     """Solve each clue not already in `out_path`, appending results as they come."""
     done = {r.key for r in read_jsonl(out_path, ResultRow)} if out_path.exists() else set()
@@ -192,6 +256,7 @@ def run_evaluation(
             logger.warning("stopping after %d/%d clues: out of quota (%s)", i - 1, len(todo), exc)
             raise
         row = to_row(clue, result, time.monotonic() - started, pattern)
+        row = row.model_copy(update={"settings": settings})
         append_jsonl(out_path, [row])
         if on_row:
             on_row(row, i, len(todo))
@@ -209,9 +274,12 @@ class Summary:
     by_tier: dict[str, tuple[int, int, int]]  # tier -> (right, total, tokens)
     backed_by_kind: dict[str, int]  # answers with every part backed
     requests: tuple[int, int]  # (model calls, clues that recorded them)
+    by_technique: dict[str, tuple[int, int, int]]  # hand label -> (right, backed, total)
 
 
-def summarise(rows: Sequence[ResultRow]) -> Summary:
+def summarise(
+    rows: Sequence[ResultRow], labels: Mapping[str, Sequence[str]] | None = None
+) -> Summary:
     def tally(key: Callable[[ResultRow], str]) -> dict[str, tuple[int, int]]:
         counts: defaultdict[str, list[int]] = defaultdict(lambda: [0, 0])
         for row in rows:
@@ -220,7 +288,19 @@ def summarise(rows: Sequence[ResultRow]) -> Summary:
         return {k: (v[0], v[1]) for k, v in sorted(counts.items())}
 
     counted = [r.requests for r in rows if r.requests is not None]
+    labelled: defaultdict[str, list[ResultRow]] = defaultdict(list)
+    for row in rows:
+        for technique in (labels or {}).get(row.key, ()):
+            labelled[technique].append(row)
     return Summary(
+        by_technique={
+            technique: (
+                sum(r.right for r in group),
+                sum(r.status == "confirmed" for r in group),
+                len(group),
+            )
+            for technique, group in sorted(labelled.items())
+        },
         backed_by_kind={
             kind: sum(r.kind == kind and r.status == "confirmed" for r in rows)
             for kind in sorted({r.kind for r in rows})
@@ -270,6 +350,12 @@ def format_report(summary: Summary) -> str:
         f"  {kind:<20} {pct(right, total)}  | {pct(summary.backed_by_kind[kind], total)}"
         for kind, (right, total) in summary.by_kind.items()
     ]
+    if summary.by_technique:
+        lines += ["", "By technique (hand labels; a clue can count in several), right | backed:"]
+        lines += [
+            f"  {technique:<20} {pct(right, total)}  | {pct(backed, total)}"
+            for technique, (right, backed, total) in summary.by_technique.items()
+        ]
     lines += [
         "",
         f"CONFIRMED BUT WRONG: {len(summary.confirmed_wrong)}",

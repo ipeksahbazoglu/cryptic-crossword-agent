@@ -1,15 +1,33 @@
 """The model-alone run, the code-only run and comparing two runs."""
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from cryptic_agent.agent.solver import Solver
 from cryptic_agent.agent.tools import Toolbox
-from cryptic_agent.agent.worksheet import WORKSHEET_SCHEMA, Worksheet
+from cryptic_agent.agent.worksheet import (
+    WORKSHEET_SCHEMA,
+    Worksheet,
+    WorksheetDefinition,
+    WorksheetStep,
+)
+from cryptic_agent.evaluation import code_only
 from cryptic_agent.evaluation.alone import ModelAlone
 from cryptic_agent.evaluation.code_only import run_code_only
 from cryptic_agent.evaluation.compare import compare, format_comparison
-from cryptic_agent.evaluation.run import ResultRow, format_report, run_evaluation, summarise
+from cryptic_agent.evaluation.run import (
+    ProviderFailedError,
+    ResultRow,
+    StopOnProviderFailure,
+    format_report,
+    load_labels,
+    run_evaluation,
+    summarise,
+)
+from cryptic_agent.evaluation.sets import load_sets
+from cryptic_agent.extraction.table_parser import ParsedClue
 from cryptic_agent.jsonl import read_jsonl
 from cryptic_agent.lexicon.store import Lexicon
 from cryptic_agent.llm.client import (
@@ -21,6 +39,7 @@ from cryptic_agent.llm.client import (
     Usage,
 )
 from cryptic_agent.tools.dictionary import Dictionary
+from tests.conftest import TIMES_1
 from tests.evaluation.test_evaluation import clue, row
 
 SHEET = Worksheet(
@@ -125,3 +144,122 @@ def test_compare_lists_what_was_gained_and_lost() -> None:
     report = format_comparison(found)
     assert "Right: gained 1, lost 1, unchanged 1" in report
     assert "b (7) [TREASON]: TREASON confirmed -> SENATOR pencilled" in report
+
+
+def crime(url: str) -> ParsedClue:
+    """Only TIMES_1's past clue says "crime" leads to TREASON."""
+    base = clue(1, "anagram", url=url)
+    return base.model_copy(update={"clue_text": "Crime senator arranged"})
+
+
+@pytest.mark.parametrize(("url", "status"), [("https://p/1", "confirmed"), (TIMES_1, "unsolved")])
+def test_code_only_hides_the_clues_own_puzzle(
+    url: str, status: str, lexicon: Lexicon, tmp_path: Path
+) -> None:
+    dictionary = Dictionary(["treason", "senator"])
+    # Code needs a known anagram indicator: "sparkling" comes from another puzzle.
+    text = {"clue_text": "Crime senator sparkling"}
+    anagram = crime(url).model_copy(update=text)
+
+    rows = run_code_only([anagram], dictionary, lexicon, tmp_path / "r.jsonl", settings="s")
+
+    assert (rows[0].status, rows[0].settings) == (status, "s")
+
+
+@pytest.mark.parametrize(("url", "status"), [("https://p/1", "confirmed"), (TIMES_1, "pencilled")])
+def test_model_alone_is_checked_without_the_clues_own_puzzle(
+    url: str, status: str, lexicon: Lexicon, tmp_path: Path
+) -> None:
+    sheet = SHEET.model_copy(
+        update={
+            "definitions": [WorksheetDefinition(text="Crime", position="start")],
+            "wordplay": [
+                WorksheetStep(
+                    mechanism="anagram",
+                    indicator="arranged",
+                    fodder="senator",
+                    produces="TREASON",
+                    explanation="",
+                )
+            ],
+        }
+    )
+    llm = ScriptedLLM([reply(sheet.model_dump_json())])
+
+    rows = run_evaluation(
+        [crime(url)], lambda tb: ModelAlone(llm, tb), toolbox(lexicon), tmp_path / "r.jsonl"
+    )
+
+    assert rows[0].status == status
+
+
+def test_a_provider_failure_after_tier_one_still_saves_nothing(
+    lexicon: Lexicon, tmp_path: Path
+) -> None:
+    llm = StopOnProviderFailure(ScriptedLLM([reply(), LLMError("503")]))
+    out = tmp_path / "r.jsonl"
+    anagram = crime(TIMES_1)  # code can't confirm it, so the model is asked
+
+    with pytest.raises(ProviderFailedError):
+        run_evaluation([anagram], lambda tb: Solver(llm, tb), toolbox(lexicon), out)
+
+    assert not out.exists()
+
+
+def test_the_models_own_bad_reply_is_a_result(lexicon: Lexicon, tmp_path: Path) -> None:
+    llm = StopOnProviderFailure(ScriptedLLM([StructuredOutputError("junk")] * 4))
+
+    rows = run_evaluation(
+        [crime(TIMES_1)],
+        lambda tb: Solver(llm, tb, strategy="agent"),
+        toolbox(lexicon),
+        tmp_path / "r.jsonl",
+    )
+
+    assert len(rows) == 1
+
+
+def test_comparing_runs_with_nothing_in_common_warns() -> None:
+    found = compare([row("anagram", "confirmed", True)], [row("charade", "unsure", False)])
+
+    assert "WARNING: the runs share no clues" in format_comparison(found)
+
+
+def test_both_sets_are_labelled_by_hand_with_known_techniques() -> None:
+    labels, sets = load_labels(), load_sets()
+    known = {
+        "anagram", "charade", "container", "letter selection", "deletion", "reversal",
+        "double definition", "cryptic definition", "hidden word", "homophone",
+        "spoonerism", "substitution", "letter move", "answer re-read", "setter as I", "&lit",
+    }  # fmt: skip
+
+    assert set(labels) == set(sets.dev + sets.test)
+    assert all(t and set(t) <= known for t in labels.values())
+
+
+def test_report_counts_a_clue_under_each_of_its_techniques() -> None:
+    one = row("unmarked", "confirmed", True)
+
+    report = format_report(summarise([one], {one.key: ["anagram", "container"]}))
+
+    assert "By technique" in report
+    assert "anagram" in report and "container" in report
+
+
+def test_code_only_hides_puzzles_from_every_lookup(
+    lexicon: Lexicon, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each step excludes on its own, so a result can't show that one of them stopped.
+    seen: dict[str, object] = {}
+    for name in ("fast_pass", "solve_by_code"):
+        real = getattr(code_only, name)
+
+        def spy(*args: Any, name: str = name, real: Any = real, **kwargs: Any) -> Any:
+            seen[name] = kwargs["exclude_urls"]
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(code_only, name, spy)
+
+    run_code_only([crime("https://p/1")], Dictionary([]), lexicon, tmp_path / "r.jsonl")
+
+    assert seen == {"fast_pass": ["https://p/1"], "solve_by_code": ["https://p/1"]}

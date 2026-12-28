@@ -27,11 +27,14 @@ from cryptic_agent.evaluation.alone import ModelAlone
 from cryptic_agent.evaluation.code_only import run_code_only
 from cryptic_agent.evaluation.compare import compare, format_comparison
 from cryptic_agent.evaluation.run import (
+    ProviderFailedError,
     ResultRow,
     SolvesClues,
+    StopOnProviderFailure,
     clue_key,
     format_report,
     load_clues,
+    load_labels,
     load_posts,
     models_used,
     run_evaluation,
@@ -50,12 +53,12 @@ from cryptic_agent.evaluation.sets import (
     set_clues,
 )
 from cryptic_agent.extraction.table_parser import ParsedClue
-from cryptic_agent.jsonl import read_jsonl
+from cryptic_agent.jsonl import JsonlError, drop_partial_line, read_jsonl
 from cryptic_agent.lexicon.build import build_lexicon
 from cryptic_agent.lexicon.sources import CRYPTICS, MOBY, SOURCES, ChecksumMismatchError, fetch
 from cryptic_agent.lexicon.store import Lexicon, LexiconNotFoundError
 from cryptic_agent.lexicon.store import default_path as lexicon_path
-from cryptic_agent.llm.client import LLMError, RateLimitedError
+from cryptic_agent.llm.client import RateLimitedError
 from cryptic_agent.llm.gateway import make_gateway
 from cryptic_agent.mcp_server import serve
 from cryptic_agent.scraper.client import MAX_PER_PAGE, CategoryNotFoundError, WordPressClient
@@ -172,6 +175,41 @@ def _solve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _pinned_model() -> str:
+    """The one model an eval run uses: the first configured one whose key is set."""
+    chosen = config.models()
+    with_key = [(p, m) for p, m in chosen if os.environ.get(config.KEY_ENV_VARS[p])]
+    return ":".join((with_key or chosen)[0])
+
+
+def _mode(args: argparse.Namespace) -> str:
+    if args.code_only:
+        return "code-only"
+    return "alone" if args.model_alone else str(args.strategy)
+
+
+def _settings(args: argparse.Namespace) -> str:
+    """What changes how clues are solved, stored with each row of a run."""
+    parts = [_mode(args)]
+    if args.reveal_every:
+        parts.append(f"reveal every {args.reveal_every}")
+    if args.no_fast_pass and _mode(args) in ("tiered", "agent"):
+        parts.append("no fast pass")
+    return ", ".join(parts)
+
+
+def _other_settings(args: argparse.Namespace, rows: Sequence[ResultRow]) -> str:
+    """How the file's rows were made, if not as asked for now; "" if they match."""
+    wanted = _settings(args)
+    for row in rows:
+        if row.settings and row.settings != wanted:
+            return row.settings
+        # Runs from before settings were stored all used the solver with a model.
+        if not row.settings and _mode(args) in ("alone", "code-only"):
+            return "tiered or agent, unrecorded"
+    return ""
+
+
 def _run_name(args: argparse.Namespace) -> str:
     """The results file name for an eval run.
 
@@ -185,11 +223,13 @@ def _run_name(args: argparse.Namespace) -> str:
         scope = args.set or args.category.replace("/", "_") + (
             f"-n{args.n}-seed{args.seed}" if args.n else "-all"
         )
-        return f"code-only-{scope}{reveal}"
-    mode = "alone" if args.model_alone else args.strategy
-    chosen = os.environ.get(config.MODELS_ENV_VAR, "")
-    if args.set:  # a set is kept for months, so say which model even by default
-        chosen = chosen or ":".join(config.models()[0])
+        since = f"-since{args.since}" if args.since and not args.set else ""
+        with_test = "-with-test" if args.include_test else ""
+        return f"code-only-{scope}{since}{reveal}{with_test}"
+    mode = _mode(args)
+    # A set's results are kept for months, so say which model even by default.
+    chosen = _pinned_model() if args.set or os.environ.get(config.MODELS_ENV_VAR) else ""
+    if args.set:
         start = args.set
     else:
         start = f"{args.category.replace('/', '_')}-n{args.n or SAMPLE_SIZE}-seed{args.seed}"
@@ -201,6 +241,8 @@ def _run_name(args: argparse.Namespace) -> str:
 
 
 def _eval_clues(args: argparse.Namespace) -> list[ParsedClue]:
+    if args.code_only and args.set == "test" and not args.include_test:
+        raise MissingCluesError("the test set is for scoring, not tuning: add --include-test")
     category = SET_CATEGORY if args.set else args.category
     posts_path = output_path(config.raw_dir(), category)
     if not posts_path.exists():
@@ -210,9 +252,19 @@ def _eval_clues(args: argparse.Namespace) -> list[ParsedClue]:
         sets = load_sets()
         return set_clues(posts, sets.dev if args.set == "dev" else sets.test)
     clues = load_clues(posts, since=args.since, full_cryptics_only=category == "guardian")
+    if args.code_only and not args.include_test:  # so nobody tunes a check on them
+        held_out = set(load_sets().test)
+        clues = [c for c in clues if clue_key(c) not in held_out]
     if args.code_only and args.n is None:
         return clues
     return sample_clues(clues, args.n or SAMPLE_SIZE, args.seed)
+
+
+def _count(text: str) -> int:
+    number = int(text)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return number
 
 
 def _run_path(name_or_path: str) -> Path:
@@ -239,9 +291,9 @@ def _solve_run(args: argparse.Namespace, clues: list[ParsedClue], out_path: Path
     except (LexiconNotFoundError, DictionaryNotFoundError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    llm = make_gateway()
-    llm.clients = llm.clients[:1]  # one model per run: stop rather than switch
-    model = llm.clients[0][0]
+    # One model per run, so its client is used directly: the gateway would switch.
+    model, client = make_gateway().clients[0]
+    llm = StopOnProviderFailure(client)
     used = models_used(read_jsonl(out_path, ResultRow)) if out_path.exists() else []
     if used and used != [model]:
         print(
@@ -250,6 +302,11 @@ def _solve_run(args: argparse.Namespace, clues: list[ParsedClue], out_path: Path
             file=sys.stderr,
         )
         return 2
+
+    print(
+        f"Model: {model}. This run uses no other: when it runs out of quota, the run stops.",
+        flush=True,
+    )
 
     def make_solver(tb: Toolbox) -> SolvesClues:
         if args.model_alone:
@@ -272,6 +329,7 @@ def _solve_run(args: argparse.Namespace, clues: list[ParsedClue], out_path: Path
             out_path,
             reveal_every=args.reveal_every,
             on_row=progress,
+            settings=_settings(args),
         )
     except RateLimitedError as exc:
         print(
@@ -279,7 +337,7 @@ def _solve_run(args: argparse.Namespace, clues: list[ParsedClue], out_path: Path
             "Progress is saved; run the same command again later to resume.",
             file=sys.stderr,
         )
-    except LLMError as exc:
+    except ProviderFailedError as exc:
         print(
             f"\nStopped: the model call failed ({str(exc)[:160]}).\n"
             "Progress is saved; run the same command again to resume.",
@@ -313,6 +371,7 @@ def _solve_code_only(args: argparse.Namespace, clues: list[ParsedClue], out_path
         out_path,
         jobs=args.jobs,
         reveal_every=args.reveal_every,
+        settings=_settings(args),
         on_progress=progress,
     )
     return 0
@@ -326,6 +385,15 @@ def _evaluate(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
+    if not args.report_only and drop_partial_line(out_path):
+        print(f"Dropped an incomplete last line from {out_path}; that clue will be solved again.")
+    if out_path.exists() and (made := _other_settings(args, read_jsonl(out_path, ResultRow))):
+        print(
+            f"error: {out_path} was made with other settings ({made}), not "
+            f"({_settings(args)}). Use the same flags, or another --name.",
+            file=sys.stderr,
+        )
+        return 2
     if not args.report_only:
         solve = _solve_code_only if args.code_only else _solve_run
         if code := solve(args, clues, out_path):
@@ -348,7 +416,7 @@ def _evaluate(args: argparse.Namespace) -> int:
             if not r.right:
                 print(f"  {r.clue} ({r.enumeration}): said {r.answer}, expected {r.expected}")
     else:
-        print(format_report(summarise(rows)))
+        print(format_report(summarise(rows, load_labels() if args.set else None)))
     return 0
 
 
@@ -362,7 +430,9 @@ def _compare(args: argparse.Namespace) -> int:
         rows = read_jsonl(path, ResultRow)
         if _mixed_models(rows, path):
             return 2
-        print(f"{path}: {len(rows)} clues, model {', '.join(models_used(rows)) or 'none'}")
+        made = ", ".join(sorted({r.settings for r in rows if r.settings})) or "unrecorded"
+        model = ", ".join(models_used(rows)) or "none"
+        print(f"{path}: {len(rows)} clues, {made}, model {model}")
         runs.append(rows)
     print(format_comparison(compare(runs[0], runs[1])))
     return 0
@@ -498,7 +568,7 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate = subparsers.add_parser("eval", help="Score the solver on real scraped clues.")
     evaluate.add_argument(
         "--n",
-        type=int,
+        type=_count,
         default=None,
         help=f"Clues to sample (default: {SAMPLE_SIZE}; with --code-only, all of them).",
     )
@@ -515,6 +585,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="One model request per clue, with no tools or hints.",
     )
     mode.add_argument("--code-only", action="store_true", help="No model: tier 0 only.")
+    evaluate.add_argument(
+        "--include-test",
+        action="store_true",
+        help="Let --code-only run the test-set clues too (left out so nobody tunes on them).",
+    )
     evaluate.add_argument(
         "--jobs", type=int, default=2, help="Processes for --code-only (default: 2)."
     )
@@ -592,6 +667,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     handler: Handler = args.handler
     try:
         return handler(args)
+    except JsonlError as exc:
+        print(
+            f"error: {str(exc).splitlines()[0]}. If a run was interrupted, run it again "
+            "(without --report-only) to repair its last line.",
+            file=sys.stderr,
+        )
+        return 2
     except (config.MissingAPIKeyError, config.ModelsSettingError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

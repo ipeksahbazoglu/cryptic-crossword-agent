@@ -69,6 +69,7 @@ def run_code_only(
     *,
     jobs: int = 1,
     reveal_every: int | None = None,
+    settings: str = "",
     on_progress: Callable[[int, int], None] | None = None,
 ) -> list[ResultRow]:
     hidden = hidden_urls(clues, lexicon)
@@ -80,7 +81,7 @@ def run_code_only(
     def collect(results: Iterator[ResultRow]) -> list[ResultRow]:
         rows = []
         for row in results:
-            rows.append(row)
+            rows.append(row.model_copy(update={"settings": settings}))
             if on_progress:
                 on_progress(len(rows), len(work))
         return rows

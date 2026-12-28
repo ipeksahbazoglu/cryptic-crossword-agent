@@ -137,3 +137,12 @@ def test_committed_sets_match_the_scraped_clues(real_posts: list[RawPost]) -> No
     assert all(dates[c.source_url] < sets.cutoff for c in dev)
     assert all(sets.cutoff <= dates[c.source_url] <= sets.until for c in test)
     assert not any(needs_another_clue(c.clue_text) for c in dev + test)
+
+
+def test_sets_leave_out_clues_that_need_another_answer() -> None:
+    # Every puzzle has one such clue and one ordinary one.
+    posts = [post(p.id, p.date.date(), "Senator arranged, see 9") for p in OLD + NEW]
+
+    sets = build_sets(posts)
+
+    assert all(key.endswith("#2-?") for key in sets.dev + sets.test)

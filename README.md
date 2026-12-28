@@ -58,7 +58,7 @@ echo "GEMINI_API_KEY=..." >> .env     # optional, a free key from https://aistud
 Everything runs on free tiers. The gateway uses Groq until its quota runs out, then moves to
 Gemini, even in the middle of a clue, and tries Groq again after 15 minutes. With one key it
 uses that model alone. `CRYPTIC_AGENT_MODELS` changes the models or their order, and naming one
-pins it: do that for `eval`, or a run may mix models.
+pins it. `eval` always uses just one (see [Measuring it honestly](#measuring-it-honestly)).
 
 - **Limits:** Google sets free limits per project and changes them often.
   [AI Studio](https://aistudio.google.com) shows yours.
@@ -169,10 +169,28 @@ if the lexicon is missing.
 
 ## Measuring it honestly
 
-`eval` solves a fixed, reproducible sample of clues with known answers, spread
-across clue types. Each clue's own explanation is hidden from the solver's
-memory, so it cannot look the answer up. The report gives accuracy by clue type
-and by tier, how often each verdict was right, and tokens per clue.
+`eval` solves a fixed, reproducible sample of clues with known answers. Each
+clue's own explanation is hidden from the solver's memory, so it cannot look the
+answer up. The report gives accuracy and the fully backed share, by clue type and
+by tier, how often each verdict was right, and tokens and requests per clue.
+
+```bash
+# fixed sets (clue keys only): 30 development clues, 50 test clues from recent puzzles
+uv run cryptic-agent eval --set dev                  # the solver with its tools
+uv run cryptic-agent eval --set dev --model-alone    # one request per clue, no tools
+uv run cryptic-agent eval --code-only --name before  # no model: thousands of clues, minutes
+uv run cryptic-agent compare before after            # what was gained and lost, clue by clue
+uv run cryptic-agent sets test-urls                  # puzzles that learning must leave out
+uv run cryptic-agent sets build                      # choose the sets again
+```
+
+- **One model per run:** the first one in `CRYPTIC_AGENT_MODELS` (or the default order) whose
+  key is set. There is no fallback: when its quota runs out the run stops, and the same command
+  resumes it. A provider failure also stops it, without recording the clue.
+- **One run per name:** a results file won't take rows made with another mode or other flags.
+- **Test set:** `--code-only` leaves its clues out unless given `--include-test`, so nobody
+  tunes on them by accident.
+- **Techniques:** the sets also report by technique, from hand labels (`evaluation/labels.json`).
 
 Results so far are from small samples, so treat them as early signs, not
 benchmarks: about 13 of 15 Guardian *Quick Cryptic* clues right, and 3 of 6 full
