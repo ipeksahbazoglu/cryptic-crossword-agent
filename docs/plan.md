@@ -29,7 +29,7 @@ PRs in a wave can run at the same time: no two edit the same source file. Merge 
 | 3 | **10. Tree checker** | Opus | 6, 7, 8 | new `agent/check.py`, `agent/checks/structure.py` |
 | 4 | **11. New solving loop** | Opus | 4, 9, 10 | `agent/solver.py`, `agent/assemble.py`, `cli.py`, `evaluation/` |
 | 4 | **12. Tools and MCP server** | Sonnet | 10 | `agent/tools.py`, `mcp_server.py` |
-| 5 | **13. `solve` and `explain` skills** | Opus | 11, 12, visual design | `skills/solve/`, `skills/explain/`, new `explain/` |
+| 5 | **13. `solve` and `explain` skills** | Opus | 11, 12 | `skills/solve/`, `skills/explain/`, new `explain/` |
 | 5 | **14. `tutor` skill** | Sonnet | 12 | `skills/tutor/` |
 | 5 | **15. Chatbot on the new core** | Opus | 11 | `tutor/` except `static/` |
 | 6 | **16. Chat history and visual explanation in the page** | Sonnet | 13, 15 | `tutor/static/`, `tutor/web.py`, `tutor/store.py` |
@@ -41,8 +41,6 @@ Tests live beside what they test and belong to the same PR. From wave 2 on, a bu
 **Longest chain:** 1 → 7 → 10 → 11 → 15 → 16. Delays there delay everything.
 
 **Quota is shared.** Only one agent at a time may run an evaluation, or they will use up each other's allowance.
-
-**If the visual design is late,** split PR 13 and ship `solve` alone. PR 17 can add `explain` later.
 
 ## Rules for every builder
 
@@ -89,7 +87,7 @@ Cut it to about one page: purpose, the one rule, commands, a map of the folders,
 
 Checks for anagram, hidden word, letter selection (now with middle and outer), reversal, deletion, substitution and moving a letter. Each works on a child node's letters, not just on clue words. A failure gives the nearest hint, such as "one letter short: E".
 
-**Done when:** these are backed. "Celebrity rodents returning (4)": STAR is RATS reversed. "Headless animal in grain (3)": OAT is GOAT less G. Port the test cases from #36.
+**Done when:** these are backed. "Celebrity rodents returning (4)": STAR is RATS reversed. "Headless animal in grain (3)": OAT is GOAT less G. "Not against having gain cut by 50% (3)": PRO is half of PROFIT, with a number in the instruction. Port the test cases from #36.
 
 ### 7. Meaning checks (Opus)
 
@@ -129,7 +127,7 @@ Offer `check_parse`, `define`, `sounds` and the new letter tools through the sha
 
 ### 13. `solve` and `explain` skills (Opus)
 
-`solve` replaces the current skill. For `explain`, code turns a `CheckedParse` into ordered explanation steps as JSON, and a fixed template draws them in the owner's design. The model may word the captions, but can't add facts that aren't in the evidence.
+`solve` replaces the current skill. For `explain`, code turns a `CheckedParse` into ordered explanation steps as JSON, and a fixed template draws them as described in the spec. The model may word the captions, but can't add facts that aren't in the evidence.
 
 **Done when:** the owner approves the look on five clues of different techniques, on a phone and a laptop.
 

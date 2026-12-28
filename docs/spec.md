@@ -83,6 +83,8 @@ The third is how judgement comes in. The model decides that the entry fits, but 
 
 ## Techniques and their tools
 
+An instruction may hold a number or sign, as in "cut by 50%". Today that leaves it unchecked; the new checks must read it.
+
 | Technique | Backed by | Today |
 |---|---|---|
 | anagram | same letters, new order | yes |
@@ -90,7 +92,7 @@ The third is how judgement comes in. The model decides that the entry fits, but 
 | first, last, alternate letters | letter selection | yes |
 | middle, outer letters | letter selection | **new** |
 | reversal | reversed letters of a child node | clue words only |
-| deletion | child letters less first, last, middle or named letters | clue words only |
+| deletion | child letters less first, last, middle, half or named letters | clue words only, never half |
 | substitution, moving a letter | one letter swapped or moved | **new** |
 | charade | children join in order, or reordered by an indicator ("after") | in clue order only |
 | container | one child inside another | two simple parts only |
@@ -142,6 +144,17 @@ Free quotas shape this, so runs are small and resume over several days.
 | `explain` | Turns a checked parse into the visual explanation. Code supplies the content as JSON, and a fixed template draws it, so it looks the same every time. |
 | `tutor` | Coaches the user through a clue, one hint at a time, without giving the answer away. |
 
+### How `explain` looks
+
+Sketches: [canvas](https://claude.ai/artifact/JQRfPqCrJfuxF3CQRK2NY2) (private link), numbers 5 to 10.
+
+- **Default, for every clue:** Markdown style on the pink theme. The answer, the clue with its definition in bold and its instructions in italics, then one line per part. Small character faces replace the bullets. Agents that can't show pictures get the same content as plain Markdown.
+- **Characters:** one per technique, shown a step at a time in solving order, and only for steps a tool backs. A technique with no drawing yet uses the default.
+- **The Shrug:** marks any part no tool backs. Backed letters are solid, the rest are dashed, and the heading says "Probably".
+- **Not parsed:** the Shrug alone, with what was tried, what would help, and a best guess labelled as unbacked.
+
+The owner draws the final characters.
+
 ## Bundle
 
 - The tools stay one MCP server, so any MCP client can use them.
@@ -157,5 +170,6 @@ The current tutor stays and moves onto the new core. It gains a list of past cha
 
 | Decision | Needed before | Suggested default |
 |---|---|---|
-| How the visual explanation looks | PR 13 | Pick from the [four sketches](https://claude.ai/artifact/JQRfPqCrJfuxF3CQRK2NY2) (private link). |
+| Whether an unparsed clue shows its best guess at once | PR 13 | Hidden behind a tap in the tutor, shown everywhere else. |
+| Final character drawings | PR 13 | Ship with the sketched placeholders, and swap drawings in as they are ready. |
 | Whether the chatbot is hosted for others | after PR 16 | Local, one user. Hosting would be a separate plan, and it would need a paid Gemini key: Google's terms rule out its free tier in apps offered to people in the UK, the EEA or Switzerland ([terms](https://aistudio.google.com/docs/terms)). People who install the bundle use their own agent's model, so this doesn't affect them. |
