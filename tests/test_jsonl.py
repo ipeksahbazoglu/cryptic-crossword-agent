@@ -4,7 +4,14 @@ from pathlib import Path
 
 import pytest
 
-from cryptic_agent.jsonl import JsonlError, append_jsonl, iter_jsonl, read_jsonl, write_jsonl
+from cryptic_agent.jsonl import (
+    JsonlError,
+    append_jsonl,
+    drop_partial_line,
+    iter_jsonl,
+    read_jsonl,
+    write_jsonl,
+)
 from cryptic_agent.models import RawPost
 
 
@@ -75,3 +82,20 @@ def test_invalid_line_reports_file_and_line_number(tmp_path: Path) -> None:
     assert next(records).id == 1
     with pytest.raises(JsonlError, match=r"posts\.jsonl:2: invalid RawPost"):
         next(records)
+
+
+@pytest.mark.parametrize(
+    ("content", "kept", "dropped"),
+    [
+        (b'{"a": 1}\n{"a": ', b'{"a": 1}\n', True),
+        (b'{"a": 1}\n{"a": "\xe2\x80', b'{"a": 1}\n', True),  # cut inside a character
+        (b'{"a": 1}', b'{"a": 1}\n', False),
+        (b'{"a": 1}\n', b'{"a": 1}\n', False),
+    ],
+)
+def test_drop_partial_line(content: bytes, kept: bytes, dropped: bool, tmp_path: Path) -> None:
+    path = tmp_path / "r.jsonl"
+    path.write_bytes(content)
+
+    assert drop_partial_line(path) is dropped
+    assert path.read_bytes() == kept
