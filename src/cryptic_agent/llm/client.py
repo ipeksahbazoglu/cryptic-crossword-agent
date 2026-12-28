@@ -2,8 +2,9 @@
 
 The agent depends only on `LLMClient`: send messages (optionally with tools or a
 JSON schema), get back a `Completion`. `GroqClient` implements it for Groq's
-API; tests use a scripted fake, so they never spend quota or need a network.
-Switching provider later means writing one new class.
+API, `GeminiClient` (gemini.py) for Google's, and `ModelGateway` (gateway.py) moves
+from one to the next as free quotas run out. Tests use a scripted fake, so they never
+spend quota or need a network.
 
 Messages use the widely shared "OpenAI chat" shape ({"role": ..., "content": ...}),
 which Groq and most other providers accept.
@@ -34,6 +35,7 @@ class ToolCall:
     id: str
     name: str
     arguments: dict[str, Any]
+    extra: dict[str, Any] | None = None  # the provider's own data, to send back unchanged
 
 
 @dataclass(frozen=True)
@@ -64,6 +66,7 @@ class Completion:
     finish_reason: str
     usage: Usage
     reasoning: str = ""  # the model's private reasoning, when the provider returns it
+    model: str = ""  # who wrote it, as "groq:openai/gpt-oss-120b"
 
     def as_message(self) -> Message:
         """The reply as a message to append to the conversation (reasoning left out)."""
@@ -75,6 +78,7 @@ class Completion:
                     "type": "function",
                     "function": {"name": call.name, "arguments": json.dumps(call.arguments)},
                 }
+                | ({"extra_content": call.extra} if call.extra else {})
                 for call in self.tool_calls
             ]
         return message
@@ -203,7 +207,7 @@ class GroqClient:
         self.totals.waited_seconds += self.budget.wait_for(self.expected_tokens)
         kwargs: dict[str, Any] = {
             "model": self.model,
-            "messages": list(messages),
+            "messages": [_without_extras(m) for m in messages],
             "max_completion_tokens": max_tokens,
         }
         if tools:
@@ -244,31 +248,45 @@ class GroqClient:
                 raise RequestTooLargeError(str(exc)) from exc
             raise LLMError(f"{type(exc).__name__}: {exc}") from exc
         self.budget.update(raw.headers)
-        response = raw.parse()
+        completion = to_completion(raw.parse(), f"groq:{self.model}")
+        self.totals.add(completion.usage)
+        return completion
 
-        choice = response.choices[0]
-        details = response.usage.completion_tokens_details if response.usage else None
-        usage = Usage(
-            prompt_tokens=response.usage.prompt_tokens if response.usage else 0,
-            completion_tokens=response.usage.completion_tokens if response.usage else 0,
-            reasoning_tokens=(details.reasoning_tokens or 0) if details else 0,
+
+def _without_extras(message: Message) -> Message:
+    """The message without another provider's data on its tool calls, which Groq may refuse."""
+    if not message.get("tool_calls"):
+        return message
+    calls = [{k: v for k, v in c.items() if k != "extra_content"} for c in message["tool_calls"]]
+    return message | {"tool_calls": calls}
+
+
+def to_completion(response: Any, model: str) -> Completion:
+    """Read an OpenAI-shaped reply, whichever SDK parsed it."""
+    choice = response.choices[0]
+    details = response.usage.completion_tokens_details if response.usage else None
+    usage = Usage(
+        prompt_tokens=response.usage.prompt_tokens if response.usage else 0,
+        completion_tokens=response.usage.completion_tokens if response.usage else 0,
+        reasoning_tokens=(details.reasoning_tokens or 0) if details else 0,
+    )
+    tool_calls = [
+        ToolCall(
+            id=call.id,
+            name=call.function.name,
+            arguments=_parse_arguments(call.function.arguments),
+            extra=getattr(call, "extra_content", None),
         )
-        self.totals.add(usage)
-        tool_calls = [
-            ToolCall(
-                id=call.id,
-                name=call.function.name,
-                arguments=_parse_arguments(call.function.arguments),
-            )
-            for call in choice.message.tool_calls or []
-        ]
-        return Completion(
-            content=choice.message.content or "",
-            tool_calls=tool_calls,
-            finish_reason=choice.finish_reason or "",
-            usage=usage,
-            reasoning=getattr(choice.message, "reasoning", None) or "",
-        )
+        for call in choice.message.tool_calls or []
+    ]
+    return Completion(
+        content=choice.message.content or "",
+        tool_calls=tool_calls,
+        finish_reason=choice.finish_reason or "",
+        usage=usage,
+        reasoning=getattr(choice.message, "reasoning", None) or "",
+        model=model,
+    )
 
 
 def _parse_arguments(arguments: str) -> dict[str, Any]:

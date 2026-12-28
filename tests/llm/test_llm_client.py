@@ -390,3 +390,15 @@ def test_scripted_llm_replays_and_records() -> None:
     assert llm.totals.completion_tokens == 5
     with pytest.raises(AssertionError, match="ran out"):
         llm.complete([])
+
+
+def test_groq_is_not_sent_another_models_signature() -> None:
+    call = ToolCall("c1", "find_anagrams", {}, extra={"google": {"thought_signature": "x"}})
+    signed = Completion("", [call], "tool_calls", Usage()).as_message()
+    fake = FakeGroq(httpx.Response(200, json=chat_response({"role": "assistant", "content": "ok"})))
+
+    reply = make_client(fake).complete([signed])
+
+    assert "extra_content" in signed["tool_calls"][0]
+    assert "extra_content" not in fake.requests[0]["messages"][0]["tool_calls"][0]
+    assert reply.model == "groq:openai/gpt-oss-120b"

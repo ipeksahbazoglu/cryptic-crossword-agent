@@ -78,12 +78,12 @@ def test_solve_shows_the_worksheet_and_the_error_that_came_after_it(
     )
     verdict = Verdict(answer="TREASON", status="pencilled", checks=[])
     kept = SolveResult("x", "7", None, [], sheet, verdict, Usage(), error="503 down", tier=1)
-    for name in ("Dictionary", "Lexicon", "Toolbox", "GroqClient"):
+    for name in ("Dictionary", "Lexicon", "Toolbox", "make_gateway"):
         monkeypatch.setattr(cli, name, MagicMock())
     monkeypatch.setattr(
         cli, "Solver", MagicMock(return_value=MagicMock(solve=lambda *a, **k: kept))
     )
-    monkeypatch.setattr(cli.GroqClient.return_value, "totals", UsageTotals())  # type: ignore[attr-defined]
+    monkeypatch.setattr(cli.make_gateway.return_value, "totals", UsageTotals())  # type: ignore[attr-defined]
 
     assert cli.main(["solve", "--clue", "Senator arranged crime", "--enumeration", "7"]) == 0
 

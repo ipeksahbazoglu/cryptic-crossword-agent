@@ -51,6 +51,7 @@ class ResultRow(BaseModel):
     pattern: str | None = None
     error: str = ""
     tier: int | None = None  # 0 code only, 1 one model call, 2 the agent
+    models: list[str] = []  # every model that replied: more than one if a quota ran out
 
 
 def clue_key(clue: ParsedClue) -> str:
@@ -127,6 +128,7 @@ def to_row(clue: ParsedClue, result: SolveResult, seconds: float, pattern: str |
         pattern=pattern,
         error=result.error[:300],
         tier=result.tier,
+        models=sorted({s.model for s in result.steps if s.model}),
     )
 
 

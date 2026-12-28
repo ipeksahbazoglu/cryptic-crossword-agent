@@ -142,6 +142,7 @@ class Step:
     arguments: dict[str, object] = field(default_factory=dict)
     result: str = ""
     usage: Usage | None = None  # set on "call" steps: what that model call cost
+    model: str = ""  # set on "call" steps: which model replied
 
 
 @dataclass
@@ -326,7 +327,7 @@ class Solver:
     def _count(self, reply: Completion, label: str, steps: list[Step], tally: _Tally) -> None:
         """Record one model call: its cost goes in the tally and in the step log."""
         tally.add(reply)
-        self._record(steps, Step("call", text=label, usage=reply.usage))
+        self._record(steps, Step("call", text=label, usage=reply.usage, model=reply.model))
 
     def _rejected(self, label: str, steps: list[Step]) -> None:
         """Log a call the provider rejected, so the ledger shows it happened.

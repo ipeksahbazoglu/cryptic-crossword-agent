@@ -7,6 +7,8 @@ return a process exit code; stage logic lives in its own module, not here.
 import argparse
 import asyncio
 import logging
+import os
+import re
 import sys
 import textwrap
 from collections.abc import Callable, Sequence
@@ -36,7 +38,8 @@ from cryptic_agent.lexicon.build import build_lexicon
 from cryptic_agent.lexicon.sources import CRYPTICS, MOBY, SOURCES, ChecksumMismatchError, fetch
 from cryptic_agent.lexicon.store import Lexicon, LexiconNotFoundError
 from cryptic_agent.lexicon.store import default_path as lexicon_path
-from cryptic_agent.llm.client import GroqClient, RateLimitedError
+from cryptic_agent.llm.client import RateLimitedError
+from cryptic_agent.llm.gateway import make_gateway
 from cryptic_agent.mcp_server import serve
 from cryptic_agent.scraper.client import MAX_PER_PAGE, CategoryNotFoundError, WordPressClient
 from cryptic_agent.scraper.scrape import output_path, scrape_category
@@ -106,7 +109,7 @@ def _solve(args: argparse.Namespace) -> int:
     except (LexiconNotFoundError, DictionaryNotFoundError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    llm = GroqClient()
+    llm = make_gateway()
     solver = Solver(
         llm,
         toolbox,
@@ -155,11 +158,13 @@ def _run_name(args: argparse.Namespace) -> str:
     Every flag that changes how clues are solved must be in the name, or a second
     run finds the first run's rows and reports them as its own.
     """
+    chosen = os.environ.get(config.MODELS_ENV_VAR, "")
     return (
         args.name
         or f"{args.category.replace('/', '_')}-n{args.n}-seed{args.seed}-{args.strategy}"
         + (f"-reveal{args.reveal_every}" if args.reveal_every else "")
         + ("-nofastpass" if args.no_fast_pass else "")
+        + (f"-{re.sub(r'[^A-Za-z0-9.]+', '_', chosen)}" if chosen else "")
     )
 
 
@@ -186,7 +191,7 @@ def _evaluate(args: argparse.Namespace) -> int:
         except (LexiconNotFoundError, DictionaryNotFoundError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-        llm = GroqClient()
+        llm = make_gateway()
 
         def progress(row: ResultRow, i: int, total: int) -> None:
             mark = "right" if row.right else "WRONG"
@@ -207,7 +212,7 @@ def _evaluate(args: argparse.Namespace) -> int:
             )
         except RateLimitedError as exc:
             print(
-                f"\nStopped: out of Groq quota ({str(exc)[:160]}...).\n"
+                f"\nStopped: out of quota ({str(exc)[:160]}...).\n"
                 "Progress is saved; run the same command again later to resume.",
                 file=sys.stderr,
             )
@@ -237,7 +242,7 @@ def _chat(args: argparse.Namespace) -> int:
     except (LexiconNotFoundError, DictionaryNotFoundError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    llm = GroqClient()
+    llm = make_gateway()
     store, warning = connect_store(config.database_url())
     if warning:
         print(f"warning: {warning}", file=sys.stderr)
@@ -376,6 +381,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     handler: Handler = args.handler
     try:
         return handler(args)
-    except config.MissingAPIKeyError as exc:
+    except (config.MissingAPIKeyError, config.ModelsSettingError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
